@@ -128,8 +128,15 @@ describe.skipIf(!ready || !hasEspeak)('E2E: iPhone 화면에서 실제 음성 �
       await page.getByRole('button', { name: '이 iPhone을 자비스에 등록' }).click();
       await page.getByRole('button', { name: /탭하여 자비스 시작/ }).click();
       await page.getByText('대기 중').first().waitFor({ timeout: 10000 });
+      await page.evaluate(() => {
+        const w = window as any; w.__trace = [];
+        for (const ev of ['state', 'transcript', 'error', 'ignored', 'user-text', 'user-speaking']) w.__jarvis.on(ev, (p: any) => w.__trace.push(`${(performance.now() / 1000).toFixed(1)}s ${ev}: ${JSON.stringify(p)?.slice(0, 160)}`));
+      });
       // 오디오가 한 번 재생되는 동안(약 45초) 안에 질문이 AI에 전달되어야 한다
       await expect.poll(() => chats.slice(before).some((c) => /안녕/.test(c)), { timeout: 40000, interval: 500 }).toBe(true);
+    } catch (err) {
+      console.log('엔진 이벤트:\n' + (await page.evaluate(() => ((window as any).__trace ?? []).join('\n')).catch(() => '')) + '\nAI 요청: ' + JSON.stringify(chats.slice(before)));
+      throw err;
     } finally { await browser.close(); }
   }, 120000);
 });
