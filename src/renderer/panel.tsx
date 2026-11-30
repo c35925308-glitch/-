@@ -1,0 +1,256 @@
+// PC 제어판: 모든 버튼이 실제 기능과 연결된다. 큰 글씨, 큰 버튼.
+import React, { useEffect, useMemo, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import './ui/styles.css';
+import { JarvisApi } from './engine/api';
+import { JarvisEngine } from './engine/conversation';
+import { mountLogo, LOGO_CSS } from './ui/logo-widget';
+import { DEFAULT_SETTINGS, type AllSettings } from '../shared/settings';
+import type { DictEntry } from '../shared/korean';
+import {
+  useToast, Modal, VoiceControls, ThemeControls, DictionaryDialog, RecognitionTestDialog, EnrollDialog,
+  PronunciationTuneDialog, HistoryView, TextAsk, Slider, Toggle, Seg,
+} from './ui/components';
+
+const desk = window.jarvisDesktop;
+const css = document.createElement('style');
+css.textContent = LOGO_CSS;
+document.head.appendChild(css);
+
+type Dialog = null | 'dict' | 'test' | 'enroll' | 'tune' | 'qr' | 'reset' | 'devices';
+
+function App() {
+  const api = useMemo(() => new JarvisApi(), []);
+  // 테스트/미리듣기 전용 엔진 (호출어 대기 없음)
+  const engine = useMemo(() => { const e = new JarvisEngine(api); e.wakeWordEnabled = false; return e; }, [api]);
+  const [s, setS] = useState<AllSettings>(DEFAULT_SETTINGS);
+  const [dict, setDict] = useState<DictEntry[]>([]);
+  const [history, setHistory] = useState<any[]>([]);
+  const [health, setHealth] = useState<any>(null);
+  const [connected, setConnected] = useState(false);
+  const [engineState, setEngineState] = useState<{ state: string; label: string }>({ state: 'off', label: '확인 중' });
+  const [micOn, setMicOn] = useState(false);
+  const [dialog, setDialog] = useState<Dialog>(null);
+  const [tuneWord, setTuneWord] = useState('');
+  const [pair, setPair] = useState<any>(null);
+  const [devices, setDevices] = useState<any[]>([]);
+  const [voices, setVoices] = useState<any[]>([]);
+  const [displays, setDisplays] = useState<any[]>([]);
+  const [autoLaunch, setAutoLaunch] = useState<boolean | null>(null);
+  const [onlineDevices, setOnlineDevices] = useState<string[]>([]);
+  const toast = useToast();
+  const logoRef = React.useRef<HTMLDivElement>(null);
+  const logo = React.useRef<ReturnType<typeof mountLogo>>();
+
+  useEffect(() => {
+    logo.current = mountLogo(logoRef.current!, s.theme);
+    const conn = api.connect((m) => {
+      if (m.type === 'hello') { setS(m.settings); setDict(m.dictionary); setHistory(m.history); setDevices(m.devices); engine.applySettings(m.settings); }
+      if (m.type === 'settings' || m.type === 'sync') { setS(m.settings); engine.applySettings(m.settings); if (m.dictionary) setDict(m.dictionary); }
+      if (m.type === 'dictionary') setDict(m.dictionary);
+      if (m.type === 'history') setHistory((h) => [...h.slice(-199), m.row]);
+      if (m.type === 'history-cleared') setHistory([]);
+      if (m.type === 'devices') setDevices(m.devices);
+      if (m.type === 'clients') setOnlineDevices(m.devices ?? []);
+      if (m.type === 'state' && m.from === 'desktop') setEngineState({ state: m.state, label: m.state });
+      if (m.type === 'emergency-stop') engine.emergencyStop();
+    }, setConnected);
+    const refresh = () => api.health().then(setHealth).catch(() => setHealth(null));
+    refresh();
+    const t = setInterval(refresh, 10000);
+    api.voices().then(setVoices).catch(() => {});
+    const offs: Array<() => void> = [];
+    if (desk) {
+      offs.push(desk.on('engine:state', (st) => setEngineState(st)));
+      offs.push(desk.on('engine:mic', (on) => setMicOn(on)));
+      offs.push(desk.on('panel:dialog', (d) => setDialog(d)));
+      desk.invoke('desktop:displays').then(setDisplays).catch(() => {});
+      desk.invoke('desktop:autolaunch-get').then(setAutoLaunch).catch(() => {});
+      desk.invoke('engine:get-state').then((st) => { if (st) { setEngineState(st); setMicOn(!!st.mic); } }).catch(() => {});
+    }
+    return () => { conn.close(); clearInterval(t); offs.forEach((f) => f()); };
+  }, [api, engine]);
+
+  useEffect(() => { logo.current?.setTheme(s.theme); document.documentElement.style.setProperty('--c', s.theme.color); }, [s.theme]);
+
+  const save = async <K extends keyof AllSettings>(section: K, patch: Partial<AllSettings[K]>) => {
+    try { const n = await api.saveSettings({ [section]: patch } as any); setS(n); engine.applySettings(n); } catch (e: any) { toast.show(e.message); }
+  };
+  const cmd = (c: string, args?: any) => api.command(c, args).catch((e) => toast.show(e.message));
+  const sys = async (channel: string, payload?: any, okMsg?: string) => {
+    if (!desk) return toast.show('Windows 앱에서만 가능한 기능입니다');
+    try { const r = await desk.invoke(channel, payload); if (r?.message) toast.show(r.message); else if (okMsg) toast.show(okMsg); return r; } catch (e: any) { toast.show(e.message); }
+  };
+  /** 테스트 중에는 오버레이 마이크를 잠시 끈다 (중복 인식 방지) */
+  const withOverlayMicPaused = async (open: Dialog) => { if (micOn) await cmd('mic-off'); (window as any)._resumeMic = micOn; setDialog(open); };
+  const closeDialog = () => { setDialog(null); engine.micOff(); if ((window as any)._resumeMic) { cmd('mic-on'); (window as any)._resumeMic = false; } };
+
+  const showQr = async () => {
+    try { setPair(await api.pairStart()); setDialog('qr'); } catch (e: any) { toast.show(e.message); }
+  };
+  const preview = () => engine.speak('안녕하세요. 저는 자비스입니다. 이 목소리와 속도가 마음에 드시나요?').catch((e) => toast.show(e.message));
+
+  const st = (ok: boolean | undefined, label: string, detail?: string) => (
+    <span className="chip" title={detail}><span className={'dot ' + (ok ? 'ok' : ok === false ? 'bad' : '')} />{label}</span>
+  );
+
+  return (
+    <div className="app">
+      <div className="header">
+        <div className="jlogo" ref={logoRef} aria-hidden="true" />
+        <div style={{ flex: 1 }}>
+          <div className="title">J.A.R.V.I.S</div>
+          <div className="subtitle">ASTRA JARVIS AI 15.0 · 상태: <b style={{ color: 'var(--c)' }}>{engineState.label}</b></div>
+          <div className="statebar" style={{ marginTop: 8 }}>
+            {st(connected, connected ? '서버 연결됨' : '서버 연결 끊김')}
+            {st(health?.ai?.ok, health?.ai?.ok ? `AI: ${health.ai.model}` : 'AI 꺼짐', health?.ai?.detail)}
+            {st(health?.stt?.ok, health?.stt?.ok ? '음성 인식 준비' : '음성 인식 없음', health?.stt?.detail)}
+            {st(health?.tts?.ok, health?.tts?.ok ? (health.tts.maleKorean ? '한국어 남성 음성' : '한국어 음성(중저음 변환)') : '음성 합성: 브라우저', health?.tts?.detail)}
+            {st(onlineDevices.length > 0 ? true : undefined, onlineDevices.length ? `iPhone 연결: ${onlineDevices.join(', ')}` : `등록 iPhone ${devices.length}대`)}
+          </div>
+        </div>
+      </div>
+
+      {health && (!health.ai?.ok || !health.stt?.ok || !health.tts?.ok) && (
+        <div className="notice">
+          {!health.ai?.ok && <div>⚠ {health.ai?.detail}</div>}
+          {!health.stt?.ok && <div>⚠ {health.stt?.detail}</div>}
+          {!health.tts?.ok && <div>⚠ {health.tts?.detail}</div>}
+        </div>
+      )}
+
+      <div className="card">
+        <h2>자비스</h2>
+        <div className="grid">
+          <button className="big" onClick={() => cmd('start')}>▶ 자비스 실행</button>
+          <button className="big" onClick={() => cmd('wake')}>💬 음성 대화</button>
+          <button className={'big ' + (micOn ? 'on' : '')} onClick={() => cmd('mic-toggle')}>{micOn ? '🎤 마이크 끄기' : '🎤 마이크 켜기'}</button>
+          <button className="big" onClick={() => cmd('standby')}>⏸ 대기 모드</button>
+          <button className="big" onClick={() => sys('overlay:set-mode', 'hologram')}>✨ 홀로그램 표시</button>
+          <button className="big" onClick={() => sys('overlay:set-mode', 'hidden')}>🙈 홀로그램 숨기기</button>
+          <button className="big" onClick={() => sys('overlay:set-mode', 'fullscreen')}>⛶ 전체 화면</button>
+          <button className="big" onClick={() => sys('overlay:set-mode', 'widget')}>◉ 작은 화면</button>
+          <button className="big danger wide" onClick={() => { api.emergencyStop().catch(() => {}); desk?.send('emergency-stop'); engine.emergencyStop(); toast.show('긴급 정지: 마이크와 음성 출력을 멈췄습니다'); }}>⛔ 긴급 정지</button>
+        </div>
+        <TextAsk onAsk={(t) => cmd('ask', { text: t })} />
+      </div>
+
+      <div className="card">
+        <h2>내 목소리 맞춤</h2>
+        <div className="grid">
+          <button className="big" onClick={() => withOverlayMicPaused('enroll')}>🧑 내 목소리 등록</button>
+          <button className="big" onClick={() => { setTuneWord(''); setDialog('tune'); }}>🗣 개인 발음 맞춤</button>
+          <button className="big" onClick={() => withOverlayMicPaused('test')}>🧪 음성 인식 테스트</button>
+          <button className="big" onClick={() => setDialog('dict')}>📖 발음 사전 ({dict.length})</button>
+        </div>
+      </div>
+
+      <div className="card">
+        <h2>목소리 · 음성 설정</h2>
+        <VoiceControls v={s.voice} voices={voices} save={(p) => save('voice', p)} onPreview={preview} />
+      </div>
+
+      <div className="card">
+        <h2>로고 · 홀로그램</h2>
+        <ThemeControls t={s.theme} save={(p) => save('theme', p)} />
+        <Seg label="호출 시 표시" value={s.desktop.hologramMode} options={[['center', '화면 중앙'], ['fullscreen', '전체 화면']]} onChange={(x) => save('desktop', { hologramMode: x })} />
+        <Slider label="화면 투명도" value={Math.round(s.desktop.opacity * 100)} min={20} max={100} step={5} format={(x) => x + '%'} onChange={(x) => save('desktop', { opacity: x / 100 })} />
+        <Slider label="위젯 크기" value={s.desktop.widgetSize} min={100} max={400} step={10} format={(x) => x + 'px'} onChange={(x) => save('desktop', { widgetSize: x })} />
+        <Toggle label="항상 위에 표시" value={s.desktop.alwaysOnTop} onChange={(x) => save('desktop', { alwaysOnTop: x })} />
+        <Toggle label="홀로그램 마우스 클릭 통과" value={s.desktop.clickThrough} onChange={(x) => save('desktop', { clickThrough: x })} />
+        {displays.length > 1 && (
+          <div className="row">
+            <label>표시할 모니터</label>
+            <select aria-label="모니터 선택" value={s.desktop.displayId ?? ''} onChange={(e) => save('desktop', { displayId: e.target.value ? Number(e.target.value) : null, widgetPosition: null })}>
+              <option value="">주 모니터</option>
+              {displays.map((d, k) => <option key={d.id} value={d.id}>모니터 {k + 1} ({d.width}×{d.height}){d.primary ? ' · 주' : ''}</option>)}
+            </select>
+          </div>
+        )}
+        <div className="row"><button className="small" onClick={() => save('desktop', { widgetPosition: null })}>위젯 위치 초기화 (오른쪽 아래)</button></div>
+      </div>
+
+      <div className="card">
+        <h2>Windows</h2>
+        <div className="grid">
+          <button className="big" onClick={() => sys('wallpaper:apply')}>🖼 Windows 배경화면 적용</button>
+          <button className="big" onClick={() => sys('wallpaper:restore')}>↩ 기존 배경화면 복원</button>
+          <button className={'big ' + (autoLaunch ? 'on' : '')} onClick={async () => { const r = await sys('desktop:autolaunch-set', !autoLaunch); if (r) setAutoLaunch(r.enabled); }}>
+            {autoLaunch ? '✅ 자동 실행 켜짐' : '⏻ Windows 자동 실행'}
+          </button>
+          <button className="big" onClick={() => sys('desktop:shortcut', undefined, '바탕화면 바로가기를 만들었습니다')}>🔗 바탕화면 바로가기</button>
+        </div>
+      </div>
+
+      <div className="card">
+        <h2>iPhone · 설정</h2>
+        <div className="grid">
+          <button className="big" onClick={showQr}>📱 iPhone 연결</button>
+          <button className="big" onClick={showQr}>🔳 QR코드 표시</button>
+          <button className="big" onClick={() => setDialog('devices')}>🔌 연결 해제</button>
+          <button className="big" onClick={() => api.sync().then(() => toast.show('모든 기기에 설정을 동기화했습니다'), (e) => toast.show(e.message))}>🔄 설정 동기화</button>
+          <button className="big" onClick={() => api.saveSettings(s as any).then(() => toast.show('설정을 저장했습니다 (SQLite + 설정 파일)'), (e) => toast.show(e.message))}>💾 설정 저장</button>
+          <button className="big" onClick={() => setDialog('reset')}>♻ 기본 설정 복원</button>
+        </div>
+        <div className="row">
+          <label>외부 접속 VPN 주소</label>
+          <input aria-label="VPN 주소" placeholder="예: my-pc.tailnet.ts.net (선택)" defaultValue={s.mobile.vpnHost} onBlur={(e) => save('mobile', { vpnHost: e.target.value.trim() })} style={{ flex: 1 }} />
+        </div>
+        <div className="row">
+          <label>AI 모델 (Ollama)</label>
+          <select aria-label="AI 모델" value={s.ai.model} onChange={(e) => save('ai', { model: e.target.value })}>
+            {[...new Set([s.ai.model, ...(health?.ai?.models ?? [])])].map((m) => <option key={m} value={m}>{m}</option>)}
+          </select>
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="row" style={{ justifyContent: 'space-between', marginTop: 0 }}>
+          <h2 style={{ margin: 0 }}>대화 기록</h2>
+          <button className="small" onClick={() => api.clearHistory().catch((e) => toast.show(e.message))}>기록 지우기</button>
+        </div>
+        <HistoryView items={history} />
+      </div>
+
+      {dialog === 'dict' && <DictionaryDialog api={api} dictionary={dict} onClose={() => setDialog(null)} toast={toast.show} />}
+      {dialog === 'test' && <RecognitionTestDialog engine={engine} onClose={closeDialog} onFix={(w) => { closeDialog(); setTuneWord(w); setDialog('tune'); }} />}
+      {dialog === 'enroll' && <EnrollDialog engine={engine} api={api} onClose={closeDialog} toast={toast.show} />}
+      {dialog === 'tune' && <PronunciationTuneDialog api={api} initial={tuneWord} onClose={() => setDialog(null)} toast={toast.show} />}
+      {dialog === 'qr' && pair && (
+        <Modal title="iPhone 연결" onClose={() => setDialog(null)}>
+          <ol>
+            <li><b>처음 한 번만:</b> iPhone 카메라로 왼쪽 QR을 찍어 보안 인증서를 설치하고, <b>설정 → 일반 → 정보 → 인증서 신뢰 설정</b>에서 켜세요.</li>
+            <li>오른쪽 QR을 찍으면 자비스가 열리고 자동으로 등록됩니다. (5분 안에, 한 번만 사용 가능)</li>
+            <li>Safari 공유 버튼 → <b>홈 화면에 추가</b>를 누르면 자비스 아이콘이 생깁니다.</li>
+          </ol>
+          <div className="row" style={{ justifyContent: 'space-around' }}>
+            <div style={{ textAlign: 'center' }}><div className="qr" dangerouslySetInnerHTML={{ __html: pair.certQr }} /><div>① 인증서</div></div>
+            <div style={{ textAlign: 'center' }}><div className="qr" dangerouslySetInnerHTML={{ __html: pair.qr }} /><div>② 자비스 연결</div></div>
+          </div>
+          <p>연결 코드: <b style={{ fontSize: 30, letterSpacing: 6, color: 'var(--c)' }}>{pair.code}</b></p>
+          <p className="subtitle">주소: {pair.url}<br />iPhone과 PC가 같은 와이파이에 있어야 합니다. 밖에서는 VPN(Tailscale 등)으로만 접속하세요. 인터넷에 포트를 열지 마세요.</p>
+        </Modal>
+      )}
+      {dialog === 'devices' && (
+        <Modal title="연결된 기기 / 연결 해제" onClose={() => setDialog(null)}>
+          <table><tbody>
+            {devices.map((d) => (
+              <tr key={d.id}><td>{d.name}</td><td className="subtitle">마지막 접속 {new Date(d.lastSeen).toLocaleString('ko-KR')}</td>
+                <td><button className="small" onClick={() => api.removeDevice(d.id).then(() => toast.show(d.name + ' 연결을 해제했습니다'))}>연결 해제</button></td></tr>
+            ))}
+            {!devices.length && <tr><td className="subtitle">등록된 기기가 없습니다.</td></tr>}
+          </tbody></table>
+        </Modal>
+      )}
+      {dialog === 'reset' && (
+        <Modal title="기본 설정 복원" onClose={() => setDialog(null)}>
+          <p>음성, 로고, 화면, AI 설정을 처음 상태로 되돌립니다. 발음 사전과 대화 기록, iPhone 연결은 그대로 유지됩니다.</p>
+          <button className="big danger" style={{ width: '100%' }} onClick={() => api.resetSettings().then((n) => { setS(n); setDialog(null); toast.show('기본 설정으로 복원했습니다'); })}>복원하기</button>
+        </Modal>
+      )}
+      {toast.node}
+    </div>
+  );
+}
+
+createRoot(document.getElementById('root')!).render(<App />);

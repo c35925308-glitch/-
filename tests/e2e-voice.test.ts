@@ -1,0 +1,100 @@
+// 종단 간 음성 대화 테스트 (iPhone PWA 화면, 실제 Chromium + 가짜 마이크 + 실제 whisper.cpp)
+// 흐름: QR 코드 등록 → 시작 → "자비스" 호출 → 인사 음성 → 질문 인식 → AI 답변 → 음성 답변 → 기록 저장
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import http from 'node:http';
+import { mkdtempSync, existsSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { createJarvisServer, type JarvisServer } from '../src/server/server';
+import { decodeWav, encodeWav, resample } from '../src/shared/wav';
+
+const ROOT = resolve(__dirname, '..');
+const CHROME = process.env.CHROME_PATH ?? '/opt/pw-browsers/chromium-1243/chrome-linux64/chrome';
+const ready = !!(process.env.WHISPER_SERVER_BIN && process.env.WHISPER_MODEL && existsSync(CHROME) && existsSync(join(ROOT, 'dist', 'renderer', 'index.html')));
+const hasEspeak = (() => { try { execFileSync('espeak-ng', ['--version']); return true; } catch { return false; } })();
+
+describe.skipIf(!ready || !hasEspeak)('E2E: iPhone 화면에서 실제 음성 대화', () => {
+  let srv: JarvisServer;
+  let ollama: http.Server;
+  let dir: string;
+  const chats: string[] = [];
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'jarvis-e2e-'));
+    ollama = http.createServer((req, res) => {
+      if (req.url === '/api/tags') return res.end(JSON.stringify({ models: [{ name: 'exaone3.5:7.8b' }] }));
+      let b = '';
+      req.on('data', (c) => (b += c));
+      req.on('end', () => {
+        const body = JSON.parse(b);
+        chats.push(body.messages.at(-1).content);
+        res.end(JSON.stringify({ message: { content: '오늘은 맑고 포근합니다. 좋은 하루 보내세요.' }, done: true }) + '\n');
+      });
+    });
+    await new Promise<void>((r) => ollama.listen(0, '127.0.0.1', () => r()));
+    srv = await createJarvisServer({
+      dataDir: dir, staticDir: join(ROOT, 'dist', 'renderer'), assetsDir: join(ROOT, 'assets'), configDir: null,
+      wasmPath: join(ROOT, 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm'), desktopPort: 0, mobilePortOverride: 0, certPortOverride: 0,
+      whisperUrl: 'http://127.0.0.1:18179', log: () => {},
+    });
+    srv.db.updateSection('ai', { ollamaUrl: `http://127.0.0.1:${(ollama.address() as any).port}` });
+    // espeak의 "자비스"는 "차비수"처럼 들린다 → 사용자가 발음 맞춤으로 등록한 상황
+    srv.db.addDictionary('차비수', '자비스');
+    srv.db.addDictionary('차비스', '자비스');
+    await srv.whisper.ensureRunning();
+
+    // 가짜 마이크 오디오: 무음 → "자비스" → 무음 → 질문(안녕하세요: espeak 한국어 중 whisper가 정확히 알아듣는 문장) → 긴 무음 (Chrome이 반복 재생)
+    const say = (t: string) => { const f = join(dir, 'w.wav'); execFileSync('espeak-ng', ['-v', 'ko', '-s', '130', '-a', '160', '-w', f, t]); return resample(decodeWav(readFileSync(f)), 48000).samples; };
+    const sil = (s: number) => new Float32Array(48000 * s);
+    const noise = (a: Float32Array) => a.map((x) => x + (Math.random() - 0.5) * 0.002);
+    const parts = [sil(1.5), say('자비스'), sil(9), say('안녕하세요'), sil(25)];
+    const total = parts.reduce((n, p) => n + p.length, 0);
+    const all = new Float32Array(total);
+    let o = 0;
+    for (const p of parts) { all.set(p, o); o += p.length; }
+    writeFileSync(join(dir, 'mic.wav'), encodeWav({ sampleRate: 48000, samples: noise(all) }));
+  }, 120000);
+
+  afterAll(async () => { await srv?.close(); ollama?.close(); rmSync(dir, { recursive: true, force: true }); });
+
+  it('호출 → 인사 → 질문 인식 → AI 답변 → 음성 답변', async () => {
+    const { chromium } = await import('playwright-core');
+    const browser = await chromium.launch({
+      executablePath: CHROME,
+      args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', `--use-file-for-fake-audio-capture=${join(dir, 'mic.wav')}`, '--autoplay-policy=no-user-gesture-required'],
+    });
+    const ctx = await browser.newContext({ ignoreHTTPSErrors: true, permissions: ['microphone'], viewport: { width: 430, height: 932 }, deviceScaleFactor: 1 });
+    const page = await ctx.newPage();
+    const logs: string[] = [];
+    page.on('console', (m) => logs.push(m.text()));
+    const base = `https://127.0.0.1:${srv.mobileInfo.httpsPort}`;
+    try {
+      // 1) QR 코드로 등록
+      const pair = await (await fetch(srv.desktopUrl + '/api/pair/start', { method: 'POST', headers: { 'x-jarvis-token': srv.desktopToken } })).json();
+      await page.goto(`${base}/?pair=${pair.code}`);
+      await page.getByRole('button', { name: '이 iPhone을 자비스에 등록' }).click();
+      await page.getByRole('button', { name: /탭하여 자비스 시작/ }).waitFor({ timeout: 15000 });
+      expect(srv.db.listDevices()).toHaveLength(1);
+      // 2) 시작 (iOS처럼 탭 필요)
+      await page.getByRole('button', { name: /탭하여 자비스 시작/ }).click();
+      await page.getByText('대기 중').first().waitFor({ timeout: 10000 });
+      // 3) 호출어 인식 → 인사 음성
+      await page.getByText('네, 자비스입니다. 무엇을 도와드릴까요?').waitFor({ timeout: 40000 });
+      // 4) 질문 인식 → AI → 답변 음성
+      await page.getByText('오늘은 맑고 포근합니다.').first().waitFor({ timeout: 60000 });
+      expect(chats.length).toBeGreaterThan(0);
+      expect(chats[0]).toMatch(/안녕/);
+      const hist = srv.db.recentHistory(10);
+      expect(hist.map((h) => h.role)).toEqual(['user', 'assistant']);
+      expect(hist[0].source).toBe('iphone:내 iPhone');
+      await page.screenshot({ path: join(ROOT, 'docs', 'screenshot-iphone.png') }).catch(() => {});
+    } catch (e) {
+      console.log('브라우저 로그:\n' + logs.slice(-30).join('\n'));
+      await page.screenshot({ path: join(dir, 'fail.png') }).catch(() => {});
+      throw e;
+    } finally {
+      await browser.close();
+    }
+  }, 180000);
+});

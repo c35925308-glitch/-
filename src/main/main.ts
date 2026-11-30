@@ -1,0 +1,350 @@
+// ASTRA JARVIS AI - Electron 메인 프로세스
+import { app, BrowserWindow, Tray, Menu, ipcMain, screen, shell, dialog, globalShortcut, session, nativeImage, type Display } from 'electron';
+import { join } from 'node:path';
+import { existsSync, mkdirSync, copyFileSync, readdirSync } from 'node:fs';
+import { createJarvisServer, type JarvisServer } from '../server/server';
+import { applyWallpaper, restoreWallpaper } from './wallpaper';
+import type { AllSettings } from '../shared/settings';
+
+const args = process.argv.slice(1);
+const SERVER_ONLY = args.includes('--server-only');
+const START_HIDDEN = args.includes('--hidden');
+const SMOKE_TEST = args.includes('--smoke-test');
+
+app.setName('ASTRA JARVIS AI');
+if (process.platform === 'win32') app.setAppUserModelId('ai.astra.jarvis');
+// 오버레이에서 사용자 클릭 없이도 자비스 음성이 나오도록
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+if (process.env.JARVIS_FAKE_MIC) {
+  app.commandLine.appendSwitch('use-fake-device-for-media-stream');
+  app.commandLine.appendSwitch('use-fake-ui-for-media-stream');
+  if (process.env.JARVIS_FAKE_MIC !== '1') app.commandLine.appendSwitch('use-file-for-fake-audio-capture', process.env.JARVIS_FAKE_MIC);
+}
+
+if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
+
+const RES = app.isPackaged ? process.resourcesPath : join(__dirname, '..');
+const ASSETS = join(RES, 'assets');
+const USER = app.getPath('userData');
+
+let srv: JarvisServer;
+let overlay: BrowserWindow | null = null;
+let panel: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let mode: 'widget' | 'hologram' | 'fullscreen' | 'hidden' = 'widget';
+let engineState: any = { state: 'off', label: '시작 중', mic: false };
+let quitting = false;
+
+const settings = (): AllSettings => srv.db.getSettings();
+const log = (...a: any[]) => console.log('[main]', ...a);
+
+function targetDisplay(): Display {
+  const id = settings().desktop.displayId;
+  return screen.getAllDisplays().find((d) => d.id === id) ?? screen.getPrimaryDisplay();
+}
+
+function boundsFor(m: typeof mode) {
+  const d = targetDisplay();
+  const wa = d.workArea;
+  const ds = settings().desktop;
+  if (m === 'fullscreen') return d.bounds;
+  if (m === 'hologram') {
+    const side = Math.round(Math.min(wa.width, wa.height) * 0.86);
+    return { x: Math.round(wa.x + (wa.width - side) / 2), y: Math.round(wa.y + (wa.height - side) / 2), width: side, height: side };
+  }
+  const size = ds.widgetSize;
+  const pos = ds.widgetPosition;
+  if (pos && screen.getAllDisplays().some((x) => pos.x >= x.bounds.x && pos.x < x.bounds.x + x.bounds.width && pos.y >= x.bounds.y && pos.y < x.bounds.y + x.bounds.height)) {
+    return { x: pos.x, y: pos.y, width: size, height: size };
+  }
+  return { x: wa.x + wa.width - size - 24, y: wa.y + wa.height - size - 24, width: size, height: size };
+}
+
+function setMode(m: typeof mode) {
+  if (!overlay) return;
+  mode = m;
+  const ds = settings().desktop;
+  if (m === 'hidden') { overlay.hide(); updateTray(); return; }
+  overlay.setBounds(boundsFor(m), false);
+  overlay.setAlwaysOnTop(ds.alwaysOnTop || m !== 'widget', 'screen-saver');
+  // 홀로그램은 마우스 클릭 통과 (작업 방해 없음), 위젯은 클릭 가능
+  overlay.setIgnoreMouseEvents(m !== 'widget' && ds.clickThrough, { forward: true });
+  overlay.setOpacity(ds.opacity);
+  overlay.webContents.send('overlay:mode', m === 'fullscreen' ? 'fullscreen' : m === 'hologram' ? 'hologram' : 'widget');
+  if (!overlay.isVisible()) overlay.showInactive();
+  updateTray();
+}
+
+function securePrefs() {
+  return {
+    preload: join(__dirname, 'preload.cjs'),
+    contextIsolation: true,
+    nodeIntegration: false,
+    sandbox: true,
+    webSecurity: true,
+    backgroundThrottling: false,
+    spellcheck: false,
+  };
+}
+
+function lockNavigation(win: BrowserWindow) {
+  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith(srv.desktopUrl)) e.preventDefault(); });
+}
+
+function createOverlay() {
+  overlay = new BrowserWindow({
+    ...boundsFor('widget'),
+    transparent: true,
+    frame: false,
+    resizable: false,
+    movable: true,
+    skipTaskbar: true,
+    hasShadow: false,
+    alwaysOnTop: true,
+    focusable: true,
+    show: false,
+    backgroundColor: '#00000000',
+    title: 'J.A.R.V.I.S',
+    webPreferences: securePrefs(),
+  });
+  lockNavigation(overlay);
+  overlay.setAlwaysOnTop(true, 'screen-saver');
+  overlay.setVisibleOnAllWorkspaces(true);
+  overlay.loadURL(`${srv.desktopUrl}/overlay.html`);
+  overlay.once('ready-to-show', () => setMode('widget'));
+  overlay.on('close', (e) => { if (!quitting) { e.preventDefault(); setMode('hidden'); } });
+  overlay.webContents.on('render-process-gone', (_e, d) => { log('오버레이 재시작:', d.reason); if (!quitting) setTimeout(() => overlay?.reload(), 1000); });
+}
+
+function openPanel(dialogName?: string) {
+  if (panel && !panel.isDestroyed()) {
+    panel.show(); panel.focus();
+    if (dialogName) panel.webContents.send('panel:dialog', dialogName);
+    return;
+  }
+  panel = new BrowserWindow({
+    width: 1180, height: 900, minWidth: 420, minHeight: 500,
+    title: 'ASTRA JARVIS AI',
+    icon: join(ASSETS, 'JARVIS_ICON.ico'),
+    backgroundColor: '#020617',
+    autoHideMenuBar: true,
+    show: false,
+    webPreferences: securePrefs(),
+  });
+  lockNavigation(panel);
+  panel.loadURL(`${srv.desktopUrl}/panel.html`);
+  panel.once('ready-to-show', () => { panel!.show(); if (dialogName) panel!.webContents.send('panel:dialog', dialogName); });
+  panel.on('close', (e) => { if (!quitting) { e.preventDefault(); panel!.hide(); } });
+}
+
+function engineCommand(cmd: string, a: any = {}) { overlay?.webContents.send('engine:command', { cmd, args: a }); }
+
+function trayMenu() {
+  return Menu.buildFromTemplate([
+    { label: `자비스: ${engineState.label ?? ''}`, enabled: false },
+    { type: 'separator' },
+    { label: '제어판 열기', click: () => openPanel() },
+    { label: '음성 대화 시작 (Ctrl+Alt+J)', click: () => engineCommand('wake') },
+    { label: engineState.mic ? '마이크 끄기' : '마이크 켜기', click: () => engineCommand(engineState.mic ? 'mic-off' : 'mic-on') },
+    { label: '대기 모드', click: () => engineCommand('standby') },
+    { type: 'separator' },
+    { label: '홀로그램 표시', click: () => setMode('hologram') },
+    { label: '홀로그램 숨기기', click: () => setMode('hidden') },
+    { label: '작은 화면', click: () => setMode('widget') },
+    { label: '전체 화면', click: () => setMode('fullscreen') },
+    { type: 'separator' },
+    { label: 'iPhone 연결 (QR코드)', click: () => openPanel() },
+    { label: '긴급 정지 (Ctrl+Alt+Q)', click: () => emergencyStop() },
+    { type: 'separator' },
+    { label: '종료', click: () => { quitting = true; app.quit(); } },
+  ]);
+}
+function updateTray() { if (tray) { tray.setContextMenu(trayMenu()); tray.setToolTip(`ASTRA JARVIS AI · ${engineState.label ?? ''}`); } }
+
+function emergencyStop() {
+  engineCommand('emergency-stop');
+  srv.bus.emit('emergency-stop');
+  srv.broadcast({ type: 'emergency-stop' });
+  setMode('widget');
+}
+
+function exePath() { return process.env.PORTABLE_EXECUTABLE_FILE || process.execPath; }
+
+function setAutoLaunch(enabled: boolean) {
+  if (!app.isPackaged) return app.getLoginItemSettings().openAtLogin;
+  app.setLoginItemSettings({ openAtLogin: enabled, path: exePath(), args: ['--hidden'], name: 'ASTRA JARVIS AI' });
+  return app.getLoginItemSettings({ path: exePath(), args: ['--hidden'] }).openAtLogin;
+}
+
+function createShortcuts(): string[] {
+  if (process.platform !== 'win32') throw new Error('Windows에서만 바로가기를 만들 수 있습니다');
+  const made: string[] = [];
+  const opts = { target: exePath(), icon: join(ASSETS, 'JARVIS_ICON.ico'), iconIndex: 0, description: 'ASTRA JARVIS AI - 한국어 음성 AI 비서', appUserModelId: 'ai.astra.jarvis' };
+  const desktop = join(app.getPath('desktop'), 'ASTRA JARVIS AI.lnk');
+  if (shell.writeShortcutLink(desktop, existsSync(desktop) ? 'replace' : 'create', opts)) made.push(desktop);
+  const startMenu = join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'ASTRA JARVIS AI.lnk');
+  if (shell.writeShortcutLink(startMenu, existsSync(startMenu) ? 'replace' : 'create', opts)) made.push(startMenu);
+  return made;
+}
+
+function registerIpc() {
+  ipcMain.on('desktop:token', (e) => {
+    // 자비스 자체 창에만 토큰 제공
+    const url = e.sender.getURL();
+    e.returnValue = url.startsWith(srv.desktopUrl + '/') ? srv.desktopToken : '';
+  });
+  ipcMain.on('engine:state', (_e, st) => { engineState = { ...engineState, ...st }; panel?.webContents.send('engine:state', st); updateTray(); });
+  ipcMain.on('engine:mic', (_e, on) => { engineState.mic = on; panel?.webContents.send('engine:mic', on); updateTray(); });
+  ipcMain.on('engine:error', (_e, m) => log('엔진 오류:', m));
+  ipcMain.on('engine:server', () => {});
+  ipcMain.on('overlay:request-mode', (_e, m) => setMode(m));
+  ipcMain.on('overlay:move', (_e, { dx, dy }) => {
+    if (!overlay || mode !== 'widget') return;
+    const [x, y] = overlay.getPosition();
+    overlay.setPosition(Math.round(x + dx), Math.round(y + dy));
+  });
+  ipcMain.on('overlay:move-end', () => {
+    if (!overlay) return;
+    const [x, y] = overlay.getPosition();
+    const n = srv.db.updateSection('desktop', { widgetPosition: { x, y } });
+    void n;
+  });
+  ipcMain.on('ui:command', (_e, c) => {
+    if (c === 'hologram-show') setMode('hologram');
+    else if (c === 'hologram-hide') setMode('hidden');
+    else if (c === 'fullscreen') setMode('fullscreen');
+    else if (c === 'small') setMode('widget');
+  });
+  ipcMain.on('panel:open', () => openPanel());
+  ipcMain.on('tray:menu', () => trayMenu().popup());
+  ipcMain.on('emergency-stop', () => emergencyStop());
+  ipcMain.handle('engine:get-state', () => engineState);
+  ipcMain.handle('overlay:set-mode', (_e, m) => { setMode(m); return { message: m === 'hidden' ? '홀로그램을 숨겼습니다 (음성 호출은 계속 동작)' : undefined }; });
+  ipcMain.handle('desktop:displays', () => screen.getAllDisplays().map((d) => ({ id: d.id, width: d.size.width, height: d.size.height, primary: d.id === screen.getPrimaryDisplay().id })));
+  ipcMain.handle('desktop:autolaunch-get', () => app.getLoginItemSettings({ path: exePath(), args: ['--hidden'] }).openAtLogin);
+  ipcMain.handle('desktop:autolaunch-set', (_e, enabled: boolean) => {
+    if (!app.isPackaged) return { enabled: false, message: '개발 모드에서는 자동 실행을 설정하지 않습니다 (EXE에서 동작)' };
+    const r = setAutoLaunch(!!enabled);
+    srv.db.updateSection('desktop', { autoLaunch: r });
+    return { enabled: r, message: r ? 'Windows 로그인 시 자비스가 자동 실행됩니다' : '자동 실행을 껐습니다' };
+  });
+  ipcMain.handle('desktop:shortcut', () => {
+    const made = createShortcuts();
+    return { message: `바로가기를 만들었습니다: 바탕화면, 시작 메뉴 (${made.length}개)` };
+  });
+  ipcMain.handle('wallpaper:apply', async () => {
+    const d = targetDisplay();
+    const big = d.size.width * d.scaleFactor >= 2560;
+    const file = join(ASSETS, big ? 'JARVIS_WALLPAPER_4K.png' : 'JARVIS_WALLPAPER_FHD.png');
+    const r = await dialog.showMessageBox({
+      type: 'question', buttons: ['적용', '취소'], defaultId: 1, cancelId: 1, title: 'Windows 배경화면 변경',
+      message: '자비스 배경화면을 적용할까요?', detail: `현재 배경화면은 먼저 백업되며, "기존 배경화면 복원" 버튼으로 언제든 되돌릴 수 있습니다.\n적용할 파일: ${big ? '4K' : 'FHD'}`,
+    });
+    if (r.response !== 0) return { message: '취소했습니다' };
+    await applyWallpaper(USER, file);
+    return { message: '자비스 배경화면을 적용했습니다 (기존 배경화면 백업 완료)' };
+  });
+  ipcMain.handle('wallpaper:restore', async () => {
+    const p = await restoreWallpaper(USER);
+    return { message: '기존 배경화면으로 복원했습니다: ' + p };
+  });
+}
+
+function ensureUserConfig() {
+  // 설정 JSON 파일을 사용자 폴더로 복사 (최초 1회). 기존 파일은 덮어쓰지 않는다.
+  const dst = join(USER, 'config');
+  mkdirSync(dst, { recursive: true });
+  const src = join(RES, 'config');
+  if (existsSync(src)) for (const f of readdirSync(src)) if (f.endsWith('.json') && !existsSync(join(dst, f))) copyFileSync(join(src, f), join(dst, f));
+  return dst;
+}
+
+async function main() {
+  await app.whenReady();
+  const configDir = ensureUserConfig();
+  srv = await createJarvisServer({
+    dataDir: USER,
+    staticDir: join(__dirname, 'renderer'),
+    assetsDir: ASSETS,
+    configDir,
+    wasmPath: join(__dirname, 'sql-wasm.wasm'),
+    desktopPort: 0,
+    whisperUrl: process.env.WHISPER_URL,
+    log: (...a) => console.log('[server]', ...a),
+  });
+  registerIpc();
+
+  // 마이크 권한: 자비스 자체 화면에만 허용
+  session.defaultSession.setPermissionRequestHandler((wc, permission, cb) => cb(permission === 'media' && wc.getURL().startsWith(srv.desktopUrl)));
+  session.defaultSession.setPermissionCheckHandler((wc, permission) => permission === 'media' && !!wc && wc.getURL().startsWith(srv.desktopUrl));
+
+  srv.bus.on('settings', (s: AllSettings) => {
+    if (!overlay) return;
+    if (mode !== 'hidden') setMode(mode);
+    void s;
+  });
+  srv.bus.on('command', ({ cmd }: { cmd: string }) => {
+    if (cmd === 'hologram-show') setMode('hologram');
+    if (cmd === 'hologram-hide') setMode('hidden');
+  });
+  srv.bus.on('paired', ({ name }: { name: string }) => log('iPhone 연결:', name));
+
+  if (SERVER_ONLY) { log('서버 전용 모드'); return; }
+
+  createOverlay();
+  const icon = nativeImage.createFromPath(join(ASSETS, process.platform === 'win32' ? 'JARVIS_ICON.ico' : 'JARVIS_TRAY.png'));
+  tray = new Tray(icon.isEmpty() ? nativeImage.createEmpty() : icon);
+  tray.on('click', () => openPanel());
+  tray.on('double-click', () => engineCommand('wake'));
+  updateTray();
+
+  globalShortcut.register('CommandOrControl+Alt+J', () => engineCommand('wake'));
+  globalShortcut.register('CommandOrControl+Alt+Q', () => emergencyStop());
+  globalShortcut.register('CommandOrControl+Alt+P', () => openPanel());
+
+  // 최초 실행: 바탕화면/시작 메뉴 바로가기, Windows 자동 실행
+  if (app.isPackaged && process.platform === 'win32' && !srv.db.getMeta('firstRunDone')) {
+    try { createShortcuts(); } catch (e) { log('바로가기 생성 실패', e); }
+    if (settings().desktop.autoLaunch) setAutoLaunch(true);
+    srv.db.setMeta('firstRunDone', String(Date.now()));
+  }
+  if (!START_HIDDEN) openPanel();
+
+  if (SMOKE_TEST) {
+    // 자동 실행 테스트: 창과 서버가 정상인지 확인 후 결과 출력
+    setTimeout(async () => {
+      const ok = !!overlay && !overlay.isDestroyed() && overlay.isVisible();
+      const health = await fetch(srv.desktopUrl + '/api/health', { headers: { 'x-jarvis-token': srv.desktopToken } }).then((r) => r.json()).catch((e) => ({ error: String(e) }));
+      const overlayState = await overlay?.webContents.executeJavaScript('document.body.className + "|" + document.getElementById("state").textContent').catch((e) => 'ERR ' + e);
+      const panelTitle = await panel?.webContents.executeJavaScript('document.querySelector(".title")?.textContent + "|" + document.querySelectorAll("button.big").length').catch((e) => 'ERR ' + e);
+      console.log('SMOKE_RESULT ' + JSON.stringify({ overlayVisible: ok, overlayBounds: overlay?.getBounds(), overlayState, panelTitle, engineState, health: { version: health.version, mobile: health.mobile?.running } }));
+      if (process.env.JARVIS_SMOKE_WAKE) {
+        engineCommand('wake');
+        await new Promise((r) => setTimeout(r, 4000));
+        console.log('SMOKE_WAKE ' + JSON.stringify({ mode, bounds: overlay?.getBounds(), engineState }));
+      }
+      if (process.env.JARVIS_SMOKE_SHOT) {
+        const { writeFileSync } = await import('node:fs');
+        if (overlay) writeFileSync(join(process.env.JARVIS_SMOKE_SHOT, 'overlay.png'), (await overlay.webContents.capturePage()).toPNG());
+        if (panel) writeFileSync(join(process.env.JARVIS_SMOKE_SHOT, 'panel.png'), (await panel.webContents.capturePage()).toPNG());
+      }
+      quitting = true;
+      app.quit();
+    }, Number(process.env.JARVIS_SMOKE_DELAY ?? 6000));
+  }
+}
+
+app.on('second-instance', () => openPanel());
+app.on('window-all-closed', () => { /* 트레이에서 계속 실행 */ });
+app.on('before-quit', () => { quitting = true; });
+app.on('will-quit', async (e) => {
+  globalShortcut.unregisterAll();
+  if (srv) { e.preventDefault(); const s = srv; srv = undefined as any; await s.close().catch(() => {}); app.exit(0); }
+});
+
+main().catch((e) => {
+  console.error(e);
+  dialog.showErrorBox('ASTRA JARVIS AI 시작 실패', String(e?.stack ?? e));
+  app.exit(1);
+});

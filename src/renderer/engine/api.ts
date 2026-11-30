@@ -1,0 +1,128 @@
+// 서버 API 클라이언트 (토큰 인증, 자동 재연결 WebSocket)
+import type { AllSettings } from '../../shared/settings';
+import type { DictEntry } from '../../shared/korean';
+
+declare global {
+  interface Window {
+    jarvisDesktop?: {
+      token: string;
+      isDesktop: true;
+      send: (channel: string, payload?: any) => void;
+      invoke: (channel: string, payload?: any) => Promise<any>;
+      on: (channel: string, cb: (payload: any) => void) => () => void;
+    };
+  }
+}
+
+export function getToken(): string | null {
+  if (window.jarvisDesktop?.token) return window.jarvisDesktop.token;
+  const hash = new URLSearchParams(location.hash.slice(1)).get('token');
+  if (hash) { try { sessionStorage.setItem('jarvis-token', hash); } catch { /* */ } return hash; }
+  try { return localStorage.getItem('jarvis-token') ?? sessionStorage.getItem('jarvis-token'); } catch { return null; }
+}
+
+export class ApiError extends Error { constructor(msg: string, public status: number) { super(msg); } }
+
+export class JarvisApi {
+  base = location.origin;
+  constructor(public token: string | null = getToken()) {}
+
+  async req(path: string, init: RequestInit = {}): Promise<Response> {
+    let r: Response;
+    try {
+      r = await fetch(this.base + path, { ...init, headers: { 'content-type': 'application/json', ...(this.token ? { 'x-jarvis-token': this.token } : {}), ...(init.headers ?? {}) } });
+    } catch {
+      throw new ApiError('자비스 서버(PC)에 연결할 수 없습니다. PC에서 자비스가 실행 중인지, 같은 와이파이/VPN에 연결되어 있는지 확인하세요.', 0);
+    }
+    if (!r.ok && r.status !== 204) {
+      let msg = `오류 (${r.status})`;
+      try { msg = (await r.json()).error ?? msg; } catch { /* */ }
+      throw new ApiError(msg, r.status);
+    }
+    return r;
+  }
+  async json<T = any>(path: string, init: RequestInit = {}): Promise<T> { return (await this.req(path, init)).json(); }
+
+  health() { return this.json('/api/health'); }
+  settings() { return this.json<AllSettings>('/api/settings'); }
+  saveSettings(patch: Partial<{ [K in keyof AllSettings]: Partial<AllSettings[K]> }>) { return this.json<AllSettings>('/api/settings', { method: 'PUT', body: JSON.stringify(patch) }); }
+  resetSettings() { return this.json<AllSettings>('/api/settings/reset', { method: 'POST' }); }
+  dictionary() { return this.json<DictEntry[]>('/api/dictionary'); }
+  addDictionary(heard: string, intended: string) { return this.json<DictEntry>('/api/dictionary', { method: 'POST', body: JSON.stringify({ heard, intended }) }); }
+  deleteDictionary(id: number) { return this.json(`/api/dictionary/${id}`, { method: 'DELETE' }); }
+  history(limit = 100) { return this.json<any[]>(`/api/history?limit=${limit}`); }
+  clearHistory() { return this.json('/api/history', { method: 'DELETE' }); }
+  profile() { return this.json<Record<string, any>>('/api/profile'); }
+  saveProfile(p: Record<string, any>) { return this.json('/api/profile', { method: 'POST', body: JSON.stringify(p) }); }
+  recognitions() { return this.json<any[]>('/api/recognitions'); }
+  command(cmd: string, args: any = {}) { return this.json('/api/command', { method: 'POST', body: JSON.stringify({ cmd, args }) }); }
+  emergencyStop() { return this.json('/api/emergency-stop', { method: 'POST' }); }
+  sync() { return this.json('/api/sync', { method: 'POST' }); }
+  pairStart() { return this.json('/api/pair/start', { method: 'POST' }); }
+  devices() { return this.json<any[]>('/api/devices'); }
+  removeDevice(id: string) { return this.json(`/api/devices/${id}`, { method: 'DELETE' }); }
+  voices() { return this.json<any[]>('/api/voices'); }
+
+  async stt(wav: Uint8Array, mode: 'wake' | 'utterance' | 'test'): Promise<{ raw: string; text: string; corrections: any[]; complete: boolean; wake: { found: boolean; rest: string; score: number }; level: number; seconds: number }> {
+    const r = await this.req(`/api/stt?mode=${mode}`, { method: 'POST', body: wav as unknown as BodyInit, headers: { 'content-type': 'audio/wav' } });
+    return r.json();
+  }
+
+  /** 음성 합성: WAV 바이트, 엔진이 없으면 null */
+  async tts(text: string, preview?: any): Promise<ArrayBuffer | null> {
+    const r = await this.req('/api/tts', { method: 'POST', body: JSON.stringify({ text, preview }) });
+    if (r.status === 204) return null;
+    return r.arrayBuffer();
+  }
+
+  /** AI 대화 스트리밍: 문장마다 콜백 */
+  async chat(text: string, onSentence: (s: string) => void, signal?: AbortSignal, mode?: 'easier'): Promise<string> {
+    const r = await this.req('/api/chat', { method: 'POST', body: JSON.stringify({ text, mode }), signal });
+    const reader = r.body!.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    let reply = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let nl: number;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        const m = JSON.parse(line);
+        if (m.type === 'sentence') onSentence(m.text);
+        else if (m.type === 'done') reply = m.reply;
+        else if (m.type === 'error') throw new ApiError(m.message, 500);
+      }
+    }
+    return reply;
+  }
+
+  /** 실시간 동기화 WebSocket (끊기면 자동 재연결) */
+  connect(onMessage: (m: any) => void, onStatus: (connected: boolean) => void): { send: (m: any) => void; close: () => void } {
+    let ws: WebSocket | null = null;
+    let closed = false;
+    let delay = 1000;
+    const open = () => {
+      if (closed) return;
+      const url = this.base.replace(/^http/, 'ws') + '/ws?token=' + encodeURIComponent(this.token ?? '');
+      ws = new WebSocket(url);
+      ws.onopen = () => { delay = 1000; onStatus(true); };
+      ws.onmessage = (e) => { try { onMessage(JSON.parse(e.data)); } catch { /* */ } };
+      ws.onclose = (e) => {
+        onStatus(false);
+        if (e.code === 4001) { onMessage({ type: 'revoked' }); return; }
+        if (!closed) setTimeout(open, delay);
+        delay = Math.min(delay * 1.7, 15000);
+      };
+      ws.onerror = () => ws?.close();
+    };
+    open();
+    return {
+      send: (m) => { if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m)); },
+      close: () => { closed = true; ws?.close(); },
+    };
+  }
+}

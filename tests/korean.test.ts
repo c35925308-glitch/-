@@ -200,3 +200,17 @@ describe('설정 검증', () => {
     expect(DEFAULT_SETTINGS.voice.greeting).toBe('네, 자비스입니다. 무엇을 도와드릴까요?');
   });
 });
+
+import { proposeCorrections } from '../src/shared/korean';
+describe('목소리 등록: 발음 사전 후보 제안', () => {
+  it('다르게 인식된 단어만 제안', () => {
+    const p = proposeCorrections('자비스, 오늘 날씨 알려줘.', '차비수 오늘 날시 알려줘');
+    expect(p).toEqual([
+      { heard: '차비수', intended: '자비스', score: expect.any(Number) },
+      { heard: '날시', intended: '날씨', score: expect.any(Number) },
+    ]);
+  });
+  it('완전히 같으면 제안 없음', () => {
+    expect(proposeCorrections('음악 소리 줄여줘', '음악 소리 줄여줘.')).toEqual([]);
+  });
+});

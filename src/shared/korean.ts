@@ -265,3 +265,41 @@ export function splitSentences(text: string): string[] {
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
 }
+
+/** 목소리 등록용 예문: 받침, 된소리, 긴 문장, 짧은 단어를 골고루 포함 */
+export const ENROLL_SENTENCES = [
+  '자비스, 오늘 날씨 알려줘.',
+  '내일 아침 일곱 시에 깨워줘.',
+  '음악 소리 조금만 줄여줘.',
+  '어제 이야기한 내용 다시 설명해줘.',
+  '고마워, 이제 대기 모드로 가.',
+];
+
+/**
+ * 읽어야 할 문장(expected)과 실제 인식 결과(heard)를 단어 단위로 맞춰보고
+ * 다르게 인식된 단어를 발음 사전 후보로 제안한다. (사용자 확인 후 저장)
+ */
+export function proposeCorrections(expected: string, heard: string): Array<{ heard: string; intended: string; score: number }> {
+  const clean = (s: string) => normalizeSpaces(s.replace(/[.,!?~…"'“”]/g, ' ')).split(' ').filter(Boolean);
+  const E = clean(expected);
+  const H = clean(heard);
+  const n = E.length, m = H.length;
+  // DP 정렬: 치환 비용 = 1 - 유사도, 삽입/삭제 비용 = 0.8
+  const D: number[][] = Array.from({ length: n + 1 }, (_, i) => Array.from({ length: m + 1 }, (_, j) => (i === 0 ? j * 0.8 : j === 0 ? i * 0.8 : 0)));
+  for (let i = 1; i <= n; i++) for (let j = 1; j <= m; j++) {
+    D[i][j] = Math.min(D[i - 1][j] + 0.8, D[i][j - 1] + 0.8, D[i - 1][j - 1] + (1 - similarity(E[i - 1], H[j - 1])));
+  }
+  const out: Array<{ heard: string; intended: string; score: number }> = [];
+  let i = n, j = m;
+  while (i > 0 && j > 0) {
+    const sub = D[i - 1][j - 1] + (1 - similarity(E[i - 1], H[j - 1]));
+    if (Math.abs(D[i][j] - sub) < 1e-9) {
+      const e = E[i - 1], h = H[j - 1];
+      const s = similarity(e, h);
+      if (compact(e) !== compact(h) && s >= 0.35) out.unshift({ heard: h, intended: e, score: Math.round(s * 100) / 100 });
+      i--; j--;
+    } else if (Math.abs(D[i][j] - (D[i - 1][j] + 0.8)) < 1e-9) i--;
+    else j--;
+  }
+  return out;
+}

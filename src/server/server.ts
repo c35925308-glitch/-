@@ -321,9 +321,10 @@ export async function createJarvisServer(opts: ServerOptions) {
     if (p === '/api/devices' && method === 'GET') return send(res, 200, db.listDevices());
     const devm = p.match(/^\/api\/devices\/([\w-]+)$/);
     if (devm && method === 'DELETE') {
-      if (who.kind === 'device' && who.id !== devm[1]) return send(res, 403, { error: '권한 없음' });
-      db.removeDevice(devm[1]);
-      kick(devm[1]);
+      const target = devm[1] === 'me' && who.kind === 'device' ? who.id : devm[1];
+      if (who.kind === 'device' && who.id !== target) return send(res, 403, { error: '권한 없음' });
+      db.removeDevice(target);
+      kick(target);
       broadcast({ type: 'devices', devices: db.listDevices() });
       return send(res, 200, { ok: true });
     }
