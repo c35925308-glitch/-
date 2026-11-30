@@ -42,6 +42,8 @@ export class JarvisEngine {
   private idleTimer: number | null = null;
   private checkpointSeq = 0;
   private sttBusy = false;
+  /** 호출어를 확인하는 동안 이어서 한 말 (버리지 않고 등장 직후 처리) */
+  private queuedAudio: Float32Array | null = null;
   private speakQueue: Promise<void> = Promise.resolve();
   private generation = 0; // 긴급 정지/중단 시 진행 중 작업 무효화
   /** 녹음 테스트/목소리 등록 중에는 대화 처리 중지 */
@@ -160,6 +162,8 @@ export class JarvisEngine {
     if (e.type === 'end') {
       this.emit('user-speaking', false);
       this.checkpointSeq++;
+      // "자비스" 확인 중이거나 등장 중에 이어서 한 말은 버리지 않고 보관했다가 바로 처리
+      if ((st === 'standby' && this.sttBusy) || st === 'waking') { this.queuedAudio = e.audio; return; }
       if (st === 'standby') return void this.handleWakeCandidate(e.audio);
       if (st === 'listening') return void this.recognizeAndHandle(e.audio);
     }
@@ -177,6 +181,8 @@ export class JarvisEngine {
       if (r.wake.found && this.state === 'standby') {
         this.emit('transcript', { ...r, final: true });
         await this.wake(r.wake.rest);
+      } else {
+        this.queuedAudio = null; // 호출이 아니었으면 이어진 말도 버림
       }
     } catch (err) {
       this.reportError(err);
@@ -208,8 +214,16 @@ export class JarvisEngine {
     this.emit('wake');
     await new Promise((r) => setTimeout(r, 650)); // 로고 확대/발광 연출 시간
     if (rest && rest.replace(/\s/g, '').length >= 2) {
+      this.queuedAudio = null;
       await this.handleUtterance(rest, rest);
       return;
+    }
+    // "자비스" 직후 바로 이어서 말했다면 인사 없이 그 말에 답한다
+    if (this.queuedAudio) {
+      const queued = this.queuedAudio;
+      this.queuedAudio = null;
+      this.setState('listening');
+      return this.recognizeAndHandle(queued);
     }
     await this.speak(this.settings.voice.greeting);
     this.setState('listening');
