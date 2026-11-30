@@ -114,13 +114,28 @@ export class WhisperEngine {
     fd.append('language', 'ko');
     fd.append('response_format', 'json');
     fd.append('temperature', '0.0');
-    // 온도 대체(fallback) 끔: 잡음·무음 구간에서 같은 소리를 최대 5번 다시 해석해 한 요청이 수십 초 걸리는 일을 막는다
-    // (측정: 잡음 5초 → 대체 켬 7.6초, 끔 2.6초 / 실제 말소리는 결과·시간 거의 같음)
-    fd.append('temperature_inc', '0.0');
+    // 온도 대체(fallback)는 켜 두되 후보는 1개만: 반복 환각("자비스 자비스 자비스…")에서 다시 해석할 수 있고,
+    // 잡음에서 후보 5개씩 다시 해석하느라 오래 걸리지 않는다 (측정: 잡음 5초 → 기본 7.5초, best_of 1은 2.7초)
+    fd.append('temperature_inc', '0.2');
+    fd.append('best_of', '1');
     fd.append('no_timestamps', 'true');
     fd.append('suppress_nst', 'true');
     if (prompt) fd.append('prompt', prompt.slice(0, 400));
-    const r = await fetch(this.opts.url + '/inference', { method: 'POST', body: fd, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(60000)]) : AbortSignal.timeout(60000) });
+    // 감시: 음성 길이에 비해 너무 오래 걸리면(최소 8초, 음성 길이의 6배) 중단하고 whisper-server를 다시 시작한다.
+    // 처리 중인 요청은 whisper-server 안에서 취소할 수 없어, 그대로 두면 다음 "자비스"까지 늦어진다.
+    const budgetMs = Math.round(Math.max(this.minBudgetMs, audioSeconds * 6000)); // AbortSignal.timeout은 정수만 허용
+    const watchdog = AbortSignal.timeout(budgetMs);
+    let r: Response;
+    try {
+      r = await fetch(this.opts.url + '/inference', { method: 'POST', body: fd, signal: signal ? AbortSignal.any([signal, watchdog]) : watchdog });
+    } catch (e) {
+      if (watchdog.aborted) {
+        this.timeouts++;
+        await this.restart();
+        throw new Error('음성 인식 시간 초과 (엔진을 다시 시작했습니다)');
+      }
+      throw e;
+    }
     if (!r.ok) throw new Error('음성 인식 실패: HTTP ' + r.status);
     const j = (await r.json()) as { text?: string; error?: string };
     if (j.error) throw new Error('음성 인식 실패: ' + j.error);
@@ -131,6 +146,20 @@ export class WhisperEngine {
       this.stats.set(model, s);
     }
     return (j.text ?? '').replace(/\s+/g, ' ').trim();
+  }
+
+  /** 감시 기준 최소 시간 (테스트에서 줄일 수 있음) */
+  minBudgetMs = 8000;
+  timeouts = 0;
+
+  /** 직접 실행한 whisper-server를 끄고 다시 켠다 (외부에서 실행된 서버는 건드리지 않음) */
+  async restart() {
+    if (!this.proc) return;
+    const old = this.proc;
+    this.stop();
+    await new Promise<void>((r) => { if (old.exitCode !== null || old.signalCode !== null) r(); else old.once('exit', () => r()); setTimeout(r, 3000); });
+    for (let k = 0; k < 20 && (await this.ping()); k++) await new Promise((r) => setTimeout(r, 150));
+    await this.ensureRunning().catch(() => {});
   }
 
   statsList() { return [...this.stats].map(([model, s]) => ({ model, count: s.count, avgRtf: s.totalRtf / s.count })); }

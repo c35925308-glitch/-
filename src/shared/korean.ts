@@ -150,7 +150,8 @@ const HALLUCINATIONS = [
 ];
 
 export function stripHallucinations(text: string): string {
-  let t = text;
+  // 출력이 중간에 잘려 생긴 깨진 글자(�) 제거
+  let t = text.replace(/\uFFFD+/g, ' ');
   for (const h of HALLUCINATIONS) {
     const re = new RegExp(h.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
     t = t.replace(re, ' ');

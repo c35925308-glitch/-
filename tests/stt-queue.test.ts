@@ -64,8 +64,11 @@ describe('음성 인식 차례 관리', () => {
     expect(Date.now() - t0).toBeLessThan(1700);
   });
 
-  it('온도 대체(fallback)를 끄고 요청 (잡음에서 수십 초 걸리는 것 방지)', () => {
+  it('온도 대체는 후보 1개로만 (반복 환각 회복 + 잡음에서 빠르게)', () => {
     expect(bodies.length).toBeGreaterThan(0);
-    for (const b of bodies) expect(b).toMatch(/name="temperature_inc"\r\n\r\n0\.0\r\n/);
+    for (const b of bodies) {
+      expect(/name="temperature_inc"\r\n\r\n0\.2\r\n/.test(b), 'temperature_inc=0.2').toBe(true);
+      expect(/name="best_of"\r\n\r\n1\r\n/.test(b), 'best_of=1').toBe(true);
+    }
   });
 });
