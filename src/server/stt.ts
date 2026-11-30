@@ -90,7 +90,23 @@ export class WhisperEngine {
    * 16kHz 모노 WAV → 텍스트.
    * prompt: 자주 쓰는 표현과 발음 사전 단어를 넣어 사용자 어휘 쪽으로 인식을 유도한다.
    */
-  async transcribe(wav: Uint8Array, prompt: string, audioSeconds = 0): Promise<string> {
+  /** whisper-server는 요청을 하나씩 처리하므로 여기서 차례를 관리한다 */
+  private queue: Promise<unknown> = Promise.resolve();
+
+  /**
+   * 차례가 오기 전에 요청한 쪽이 연결을 끊었으면(signal 중단) 인식하지 않고 건너뛴다.
+   * (닫힌 화면이 남긴 요청이 쌓여 다음 "자비스" 인식이 수십 초 늦어지는 것을 막음)
+   */
+  transcribe(wav: Uint8Array, prompt: string, audioSeconds = 0, signal?: AbortSignal): Promise<string> {
+    const run = this.queue.then(() => {
+      if (signal?.aborted) throw Object.assign(new Error('요청이 취소되었습니다'), { name: 'AbortError' });
+      return this.transcribeNow(wav, prompt, audioSeconds, signal);
+    });
+    this.queue = run.catch(() => {});
+    return run;
+  }
+
+  private async transcribeNow(wav: Uint8Array, prompt: string, audioSeconds: number, signal?: AbortSignal): Promise<string> {
     await this.ensureRunning();
     const t0 = Date.now();
     const fd = new FormData();
@@ -102,7 +118,7 @@ export class WhisperEngine {
     fd.append('no_timestamps', 'true');
     fd.append('suppress_nst', 'true');
     if (prompt) fd.append('prompt', prompt.slice(0, 400));
-    const r = await fetch(this.opts.url + '/inference', { method: 'POST', body: fd, signal: AbortSignal.timeout(60000) });
+    const r = await fetch(this.opts.url + '/inference', { method: 'POST', body: fd, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(60000)]) : AbortSignal.timeout(60000) });
     if (!r.ok) throw new Error('음성 인식 실패: HTTP ' + r.status);
     const j = (await r.json()) as { text?: string; error?: string };
     if (j.error) throw new Error('음성 인식 실패: ' + j.error);

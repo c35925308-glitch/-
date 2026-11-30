@@ -349,7 +349,13 @@ export async function createJarvisServer(opts: ServerOptions) {
         writeFileSync(join(dir, `${Date.now()}.wav`), wav);
       }
       let raw = '';
-      try { raw = await whisper.transcribe(wav, sttPrompt(), audio.samples.length / 16000); } catch (e: any) { return send(res, 503, { error: e.message }); }
+      // 화면이 닫히거나 연결이 끊기면 인식 차례가 와도 건너뛴다
+      const ac = new AbortController();
+      res.on('close', () => { if (!res.writableEnded) ac.abort(); });
+      try { raw = await whisper.transcribe(wav, sttPrompt(), audio.samples.length / 16000, ac.signal); } catch (e: any) {
+        if (ac.signal.aborted) { res.destroy(); return; }
+        return send(res, 503, { error: e.message });
+      }
       const dict = db.listDictionary();
       const { text, corrections } = postProcessTranscript(raw, { dictionary: dict, phrases: db.frequentPhrases(), correction: s.voice.pronunciationCorrection });
       for (const c of corrections) if (c.kind !== 'phrase') db.bumpDictionary(c.from);
