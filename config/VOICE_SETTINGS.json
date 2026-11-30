@@ -1,0 +1,22 @@
+{
+  "language": "ko-KR",
+  "ttsEngine": "auto",
+  "voiceName": "",
+  "pitchPreset": "deep",
+  "speed": 1,
+  "pauseSeconds": 10,
+  "volume": 1,
+  "micSensitivity": "normal",
+  "pronunciationCorrection": true,
+  "continuousConversation": true,
+  "noiseSuppression": true,
+  "echoCancellation": true,
+  "autoSave": true,
+  "saveRecordingsConsent": false,
+  "greeting": "네, 자비스입니다. 무엇을 도와드릴까요?",
+  "wakeWords": [
+    "자비스"
+  ],
+  "idleToStandbySeconds": 40,
+  "whisperModel": "ggml-small.bin"
+}

@@ -1,0 +1,17 @@
+{
+  "name": "ASTRA JARVIS AI",
+  "short_name": "자비스",
+  "description": "한국어 개인 맞춤형 음성 AI 비서",
+  "lang": "ko-KR",
+  "start_url": "./?source=homescreen",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#020617",
+  "theme_color": "#020617",
+  "icons": [
+    { "src": "icons/JARVIS_ICON_192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/JARVIS_ICON_512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/JARVIS_ICON_512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

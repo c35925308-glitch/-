@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <title>J.A.R.V.I.S</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    html, body { margin: 0; height: 100%; background: transparent !important; overflow: hidden; user-select: none; font-family: 'Malgun Gothic', 'Noto Sans KR', sans-serif; }
+    #holo { position: fixed; inset: 0; width: 100%; height: 100%; display: none; }
+    body.mode-hologram #holo, body.mode-fullscreen #holo { display: block; }
+    #widget { position: fixed; inset: 6px; cursor: pointer; display: none; border-radius: 50%; }
+    body.mode-widget #widget { display: block; }
+    body.mode-fullscreen { background: rgba(1, 6, 15, 0.55) !important; }
+    #sub { position: fixed; left: 50%; bottom: 7%; transform: translateX(-50%); width: min(88%, 1100px); text-align: center; color: #e0f2fe;
+      font-size: clamp(20px, 2.4vw, 34px); text-shadow: 0 0 12px var(--c, #38bdf8), 0 2px 4px #000; display: none; line-height: 1.45; }
+    body.mode-hologram #sub, body.mode-fullscreen #sub { display: block; }
+    #state { position: fixed; left: 50%; top: 6%; transform: translateX(-50%); color: var(--c, #38bdf8); font-size: clamp(16px, 1.6vw, 24px);
+      letter-spacing: .25em; text-shadow: 0 0 10px var(--c); display: none; }
+    body.mode-hologram #state, body.mode-fullscreen #state { display: block; }
+    #dot { position: fixed; right: 14%; bottom: 14%; width: 16px; height: 16px; border-radius: 50%; background: #64748b; border: 2px solid #020617; display: none; }
+    body.mode-widget #dot { display: block; }
+    #dot.standby { background: #38bdf8; } #dot.off, #dot.stopped { background: #ef4444; } #dot.listening { background: #4ade80; } #dot.speaking, #dot.thinking { background: #fbbf24; }
+    #err { position: fixed; left: 50%; top: 14%; transform: translateX(-50%); color: #fecaca; background: rgba(127,29,29,.8); padding: 8px 16px; border-radius: 12px; font-size: 18px; display: none; max-width: 80%; }
+  </style>
+</head>
+<body class="mode-widget">
+  <canvas id="holo"></canvas>
+  <div id="widget" class="jlogo" title="클릭: 제어판 · 더블클릭: 대화 시작 · 드래그: 이동"></div>
+  <div id="dot"></div>
+  <div id="state"></div>
+  <div id="sub" aria-live="polite"></div>
+  <div id="err" role="alert"></div>
+  <script type="module" src="./overlay.ts"></script>
+</body>
+</html>

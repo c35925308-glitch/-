@@ -1,0 +1,209 @@
+// SQLite 저장소 (sql.js: WebAssembly SQLite, Windows에서 별도 빌드 도구 불필요)
+import initSqlJs, { type Database } from 'sql.js';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, copyFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { DEFAULT_SETTINGS, mergeSection, type AllSettings, type SettingsSection, SETTINGS_FILES } from '../shared/settings';
+import type { DictEntry } from '../shared/korean';
+
+export interface HistoryRow { id: number; role: 'user' | 'assistant'; text: string; ts: number; source: string }
+export interface DeviceRow { id: string; name: string; created: number; lastSeen: number }
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS settings (section TEXT PRIMARY KEY, value TEXT NOT NULL, updated INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS pron_dict (id INTEGER PRIMARY KEY AUTOINCREMENT, heard TEXT NOT NULL, intended TEXT NOT NULL,
+  confirmed INTEGER NOT NULL DEFAULT 1, count INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, UNIQUE(heard));
+CREATE TABLE IF NOT EXISTS phrases (text TEXT PRIMARY KEY, count INTEGER NOT NULL DEFAULT 1, last_used INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY AUTOINCREMENT, role TEXT NOT NULL, text TEXT NOT NULL, ts INTEGER NOT NULL, source TEXT NOT NULL DEFAULT 'desktop');
+CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL, created INTEGER NOT NULL, last_seen INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS voice_profile (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS recognition_log (id INTEGER PRIMARY KEY AUTOINCREMENT, raw TEXT NOT NULL, corrected TEXT NOT NULL, ts INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+`;
+
+export class JarvisDB {
+  private db!: Database;
+  private saveTimer: NodeJS.Timeout | null = null;
+  constructor(public file: string, private configDir: string | null) {}
+
+  static async open(file: string, wasmPath: string, configDir: string | null, backupDir: string | null): Promise<JarvisDB> {
+    const SQL = await initSqlJs({ wasmBinary: readFileSync(wasmPath) as unknown as ArrayBuffer });
+    const j = new JarvisDB(file, configDir);
+    mkdirSync(dirname(file), { recursive: true });
+    if (existsSync(file)) {
+      // 데이터베이스 백업 (하루 1개, 기존 백업은 지우지 않음)
+      if (backupDir) {
+        mkdirSync(backupDir, { recursive: true });
+        const day = new Date().toISOString().slice(0, 10);
+        const target = join(backupDir, `jarvis-${day}.db`);
+        if (!existsSync(target)) copyFileSync(file, target);
+      }
+      j.db = new SQL.Database(readFileSync(file));
+    } else {
+      j.db = new SQL.Database();
+    }
+    j.db.run(SCHEMA);
+    j.seedSettings();
+    j.flush();
+    return j;
+  }
+
+  private seedSettings() {
+    for (const section of Object.keys(DEFAULT_SETTINGS) as SettingsSection[]) {
+      const row = this.get<{ value: string }>('SELECT value FROM settings WHERE section = ?', [section]);
+      let value: any = DEFAULT_SETTINGS[section];
+      if (!row && this.configDir) {
+        // 최초 실행: config/*.json 파일이 있으면 그 값을 사용
+        const f = join(this.configDir, SETTINGS_FILES[section]);
+        if (existsSync(f)) {
+          try { value = mergeSection(section, DEFAULT_SETTINGS[section], JSON.parse(readFileSync(f, 'utf8'))); } catch { /* 기본값 */ }
+        }
+      }
+      if (!row) this.run('INSERT INTO settings(section, value, updated) VALUES (?,?,?)', [section, JSON.stringify(value), Date.now()]);
+      else {
+        // 새 버전에서 추가된 설정 키를 채워 넣는다
+        const merged = mergeSection(section, DEFAULT_SETTINGS[section], JSON.parse(row.value));
+        this.run('UPDATE settings SET value = ? WHERE section = ?', [JSON.stringify(merged), section]);
+      }
+    }
+  }
+
+  private run(sql: string, params: any[] = []) {
+    this.db.run(sql, params);
+    this.scheduleSave();
+  }
+  private get<T>(sql: string, params: any[] = []): T | undefined {
+    const st = this.db.prepare(sql);
+    try {
+      st.bind(params);
+      return st.step() ? (st.getAsObject() as T) : undefined;
+    } finally { st.free(); }
+  }
+  private all<T>(sql: string, params: any[] = []): T[] {
+    const st = this.db.prepare(sql);
+    const out: T[] = [];
+    try {
+      st.bind(params);
+      while (st.step()) out.push(st.getAsObject() as T);
+    } finally { st.free(); }
+    return out;
+  }
+
+  private scheduleSave() {
+    if (this.saveTimer) return;
+    this.saveTimer = setTimeout(() => { this.saveTimer = null; this.flush(); }, 250);
+  }
+
+  /** 원자적 저장: 임시 파일에 쓰고 이름 변경 */
+  flush() {
+    if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
+    const data = this.db.export();
+    const tmp = this.file + '.tmp';
+    writeFileSync(tmp, data);
+    renameSync(tmp, this.file);
+  }
+
+  close() { this.flush(); this.db.close(); }
+
+  // ---------- 설정 ----------
+  getSettings(): AllSettings {
+    const out: any = {};
+    for (const r of this.all<{ section: string; value: string }>('SELECT section, value FROM settings')) out[r.section] = JSON.parse(r.value);
+    return { ...DEFAULT_SETTINGS, ...out };
+  }
+  updateSection<K extends SettingsSection>(section: K, patch: Partial<AllSettings[K]>): AllSettings[K] {
+    if (!(section in DEFAULT_SETTINGS)) throw new Error('알 수 없는 설정 구역: ' + section);
+    const cur = this.getSettings()[section];
+    const merged = mergeSection(section, cur, patch);
+    this.run('UPDATE settings SET value = ?, updated = ? WHERE section = ?', [JSON.stringify(merged), Date.now(), section]);
+    this.exportSettingsFiles();
+    return merged;
+  }
+  resetSettings(keep: SettingsSection[] = ['mobile']): AllSettings {
+    for (const section of Object.keys(DEFAULT_SETTINGS) as SettingsSection[]) {
+      if (keep.includes(section)) continue;
+      this.run('UPDATE settings SET value = ?, updated = ? WHERE section = ?', [JSON.stringify(DEFAULT_SETTINGS[section]), Date.now(), section]);
+    }
+    this.exportSettingsFiles();
+    return this.getSettings();
+  }
+  /** VOICE_SETTINGS.json 등으로 내보내기 (자동 설정 저장) */
+  exportSettingsFiles() {
+    if (!this.configDir) return;
+    const s = this.getSettings();
+    if (!s.voice.autoSave) return;
+    mkdirSync(this.configDir, { recursive: true });
+    for (const section of Object.keys(SETTINGS_FILES) as SettingsSection[]) {
+      writeFileSync(join(this.configDir, SETTINGS_FILES[section]), JSON.stringify(s[section], null, 2), 'utf8');
+    }
+  }
+
+  // ---------- 발음 사전 ----------
+  listDictionary(): DictEntry[] {
+    return this.all<any>('SELECT id, heard, intended, confirmed, count FROM pron_dict ORDER BY id DESC').map((r) => ({ ...r, confirmed: !!r.confirmed }));
+  }
+  addDictionary(heard: string, intended: string, confirmed = true): DictEntry {
+    heard = heard.trim(); intended = intended.trim();
+    if (!heard || !intended) throw new Error('들린 말과 원래 뜻을 모두 입력하세요');
+    if (heard.length > 100 || intended.length > 100) throw new Error('너무 깁니다');
+    this.run(`INSERT INTO pron_dict(heard, intended, confirmed, count, created) VALUES (?,?,?,0,?)
+      ON CONFLICT(heard) DO UPDATE SET intended = excluded.intended, confirmed = excluded.confirmed`, [heard, intended, confirmed ? 1 : 0, Date.now()]);
+    return this.listDictionary().find((d) => d.heard === heard)!;
+  }
+  deleteDictionary(id: number) { this.run('DELETE FROM pron_dict WHERE id = ?', [id]); }
+  bumpDictionary(heard: string) { this.run('UPDATE pron_dict SET count = count + 1 WHERE heard = ?', [heard]); }
+
+  // ---------- 자주 쓰는 표현 ----------
+  rememberPhrase(text: string) {
+    const t = text.trim();
+    if (t.length < 2 || t.length > 40) return;
+    this.run(`INSERT INTO phrases(text, count, last_used) VALUES (?,1,?) ON CONFLICT(text) DO UPDATE SET count = count + 1, last_used = excluded.last_used`, [t, Date.now()]);
+  }
+  /** 2번 이상 사용한 표현만 보정 후보로 쓴다 */
+  frequentPhrases(limit = 200): string[] {
+    return this.all<{ text: string }>('SELECT text FROM phrases WHERE count >= 2 ORDER BY count DESC, last_used DESC LIMIT ?', [limit]).map((r) => r.text);
+  }
+
+  // ---------- 대화 기록 ----------
+  addHistory(role: 'user' | 'assistant', text: string, source: string): HistoryRow {
+    const ts = Date.now();
+    this.run('INSERT INTO history(role, text, ts, source) VALUES (?,?,?,?)', [role, text, ts, source]);
+    const id = this.get<{ id: number }>('SELECT last_insert_rowid() AS id')!.id;
+    return { id, role, text, ts, source };
+  }
+  recentHistory(limit: number): HistoryRow[] {
+    return this.all<HistoryRow>('SELECT id, role, text, ts, source FROM history ORDER BY id DESC LIMIT ?', [limit]).reverse();
+  }
+  clearHistory() { this.run('DELETE FROM history'); }
+
+  // ---------- 기기 ----------
+  addDevice(id: string, name: string, tokenHash: string) {
+    this.run('INSERT INTO devices(id, name, token_hash, created, last_seen) VALUES (?,?,?,?,?)', [id, name, tokenHash, Date.now(), Date.now()]);
+  }
+  findDeviceByHash(hash: string): DeviceRow | undefined {
+    const r = this.get<any>('SELECT id, name, created, last_seen FROM devices WHERE token_hash = ?', [hash]);
+    return r ? { id: r.id, name: r.name, created: r.created, lastSeen: r.last_seen } : undefined;
+  }
+  touchDevice(id: string) { this.db.run('UPDATE devices SET last_seen = ? WHERE id = ?', [Date.now(), id]); }
+  listDevices(): DeviceRow[] {
+    return this.all<any>('SELECT id, name, created, last_seen FROM devices ORDER BY created').map((r) => ({ id: r.id, name: r.name, created: r.created, lastSeen: r.last_seen }));
+  }
+  removeDevice(id: string) { this.run('DELETE FROM devices WHERE id = ?', [id]); }
+
+  // ---------- 음성 프로필 / 인식 기록 ----------
+  getProfile(): Record<string, any> {
+    const out: Record<string, any> = {};
+    for (const r of this.all<{ key: string; value: string }>('SELECT key, value FROM voice_profile')) out[r.key] = JSON.parse(r.value);
+    return out;
+  }
+  setProfile(key: string, value: any) {
+    this.run('INSERT INTO voice_profile(key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', [key, JSON.stringify(value)]);
+  }
+  logRecognition(raw: string, corrected: string) {
+    this.run('INSERT INTO recognition_log(raw, corrected, ts) VALUES (?,?,?)', [raw, corrected, Date.now()]);
+  }
+  recentRecognitions(limit = 30) {
+    return this.all<{ id: number; raw: string; corrected: string; ts: number }>('SELECT * FROM recognition_log ORDER BY id DESC LIMIT ?', [limit]);
+  }
+  getMeta(key: string): string | undefined { return this.get<{ value: string }>('SELECT value FROM meta WHERE key = ?', [key])?.value; }
+  setMeta(key: string, value: string) { this.run('INSERT INTO meta(key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', [key, value]); }
+}

@@ -1,0 +1,454 @@
+// ASTRA JARVIS 로컬 서버
+// - 데스크톱: http://127.0.0.1 (이 PC 안에서만 접근 가능)
+// - iPhone: https://<내부망 IP> (등록된 기기 토큰이 있어야만 API 사용 가능)
+// - 인터넷에 포트를 직접 공개하지 않는다. 외부 접속은 VPN(Tailscale 등)으로만.
+import http from 'node:http';
+import https from 'node:https';
+import { EventEmitter } from 'node:events';
+import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { extname, join, normalize, resolve, sep } from 'node:path';
+import { WebSocketServer, WebSocket } from 'ws';
+import QRCode from 'qrcode';
+import { JarvisDB } from './db';
+import { WhisperEngine } from './stt';
+import { TtsEngine } from './tts';
+import { chatStream, ollamaStatus, type ChatMessage } from './ollama';
+import { ensureCertificates, lanAddresses } from './certs';
+import { decodeWav, encodeWav, normalizePeak, resample, rms } from '../shared/wav';
+import { detectWakeWord, isSentenceComplete, postProcessTranscript } from '../shared/korean';
+import { DEFAULT_SETTINGS, type SettingsSection } from '../shared/settings';
+
+export const VERSION = '15.0.0';
+
+export interface ServerOptions {
+  dataDir: string;
+  /** dist/renderer (정적 웹 파일) */
+  staticDir: string;
+  /** assets 폴더 (로고/아이콘/배경화면) */
+  assetsDir: string;
+  configDir: string | null;
+  wasmPath: string;
+  desktopPort?: number; // 0 = 임의 포트
+  enableMobile?: boolean;
+  mobilePortOverride?: number;
+  certPortOverride?: number;
+  whisperUrl?: string;
+  toolsDir?: string;
+  modelsDir?: string;
+  ttsPlatform?: NodeJS.Platform;
+  log?: (...a: any[]) => void;
+}
+
+type Principal = { kind: 'desktop' } | { kind: 'device'; id: string; name: string };
+
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon', '.wav': 'audio/wav', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8',
+};
+
+// 원격 기기(iPhone)가 보낼 수 있는 명령 (PC 시스템 설정 변경은 PC에서만)
+const DEVICE_COMMANDS = new Set(['wake', 'standby', 'stop-speaking', 'hologram-show', 'hologram-hide', 'mic-on', 'mic-off', 'sync']);
+
+const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
+
+export async function createJarvisServer(opts: ServerOptions) {
+  const log = opts.log ?? ((...a: any[]) => console.log('[jarvis]', ...a));
+  mkdirSync(opts.dataDir, { recursive: true });
+  const db = await JarvisDB.open(join(opts.dataDir, 'jarvis.db'), opts.wasmPath, opts.configDir, join(opts.dataDir, 'backup'));
+  const bus = new EventEmitter();
+  const desktopToken = randomBytes(24).toString('hex');
+  const settings0 = db.getSettings();
+  const toolsDir = opts.toolsDir ?? join(opts.dataDir, 'tools');
+  const modelsDir = opts.modelsDir ?? join(opts.dataDir, 'models');
+  const whisper = new WhisperEngine({ url: opts.whisperUrl ?? 'http://127.0.0.1:8178', toolsDir, modelsDir, model: settings0.voice.whisperModel, autoStart: true });
+  const tts = new TtsEngine(opts.ttsPlatform);
+  const activeChats = new Set<AbortController>();
+  let pairing: { code: string; expires: number; attempts: number } | null = null;
+
+  // ---------- 인증 ----------
+  function authenticate(token: string | null | undefined): Principal | null {
+    if (!token) return null;
+    const a = Buffer.from(token);
+    const b = Buffer.from(desktopToken);
+    if (a.length === b.length && timingSafeEqual(a, b)) return { kind: 'desktop' };
+    const dev = db.findDeviceByHash(sha256(token));
+    if (dev) { db.touchDevice(dev.id); return { kind: 'device', id: dev.id, name: dev.name }; }
+    return null;
+  }
+
+  // ---------- WebSocket 실시간 동기화 ----------
+  const clients = new Map<WebSocket, Principal>();
+  function broadcast(msg: any, except?: WebSocket) {
+    const data = JSON.stringify(msg);
+    for (const [ws] of clients) if (ws !== except && ws.readyState === WebSocket.OPEN) ws.send(data);
+  }
+  function kick(deviceId: string) {
+    for (const [ws, p] of clients) if (p.kind === 'device' && p.id === deviceId) ws.close(4001, 'revoked');
+  }
+
+  // ---------- 유틸 ----------
+  const send = (res: http.ServerResponse, code: number, body: any, headers: Record<string, string> = {}) => {
+    const isBuf = body instanceof Uint8Array;
+    res.writeHead(code, { 'content-type': isBuf ? 'application/octet-stream' : 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers });
+    res.end(isBuf ? body : JSON.stringify(body));
+  };
+  const readBody = (req: http.IncomingMessage, limit = 12 * 1024 * 1024) =>
+    new Promise<Buffer>((resolveP, reject) => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      req.on('data', (c: Buffer) => { size += c.length; if (size > limit) { reject(new Error('요청이 너무 큽니다')); req.destroy(); } else chunks.push(c); });
+      req.on('end', () => resolveP(Buffer.concat(chunks)));
+      req.on('error', reject);
+    });
+  const readJson = async (req: http.IncomingMessage) => { const b = await readBody(req, 1024 * 1024); return b.length ? JSON.parse(b.toString('utf8')) : {}; };
+
+  function serveStatic(res: http.ServerResponse, pathname: string, isMobile: boolean) {
+    let rel = decodeURIComponent(pathname);
+    if (rel === '/' || rel === '') rel = isMobile ? '/index.html' : '/panel.html';
+    let base = opts.staticDir;
+    if (rel.startsWith('/assets-brand/')) { base = opts.assetsDir; rel = rel.slice('/assets-brand'.length); }
+    const file = normalize(join(base, rel));
+    if (!file.startsWith(resolve(base) + sep) && file !== resolve(base)) return send(res, 403, { error: 'forbidden' });
+    if (!existsSync(file) || !statSync(file).isFile()) return send(res, 404, { error: '파일 없음' });
+    const ext = extname(file).toLowerCase();
+    res.writeHead(200, {
+      'content-type': MIME[ext] ?? 'application/octet-stream',
+      'cache-control': ext === '.html' || file.endsWith('sw.js') ? 'no-cache' : 'public, max-age=3600',
+      'x-content-type-options': 'nosniff',
+      'referrer-policy': 'no-referrer',
+      ...(ext === '.html' ? { 'content-security-policy': "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: data:; connect-src 'self' ws: wss:; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:" } : {}),
+    });
+    res.end(readFileSync(file));
+  }
+
+  async function healthReport() {
+    const s = db.getSettings();
+    const [ai, stt, ttsS] = await Promise.all([ollamaStatus(s.ai), whisper.status(), tts.status()]);
+    return { ok: true, version: VERSION, ai, stt, tts: ttsS, devices: db.listDevices().length, mobile: mobileInfo, time: Date.now() };
+  }
+
+  function sttPrompt(): string {
+    const dict = db.listDictionary().filter((d) => d.confirmed);
+    const words = ['자비스', ...dict.map((d) => d.intended), ...db.frequentPhrases(15)];
+    return [...new Set(words)].join(', ');
+  }
+
+  // ---------- API ----------
+  async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, url: URL, isMobile: boolean) {
+    const p = url.pathname;
+    const method = req.method ?? 'GET';
+
+    // 인증 없이 허용: 연결 확인, 기기 등록
+    if (p === '/api/ping') return send(res, 200, { ok: true, name: 'ASTRA JARVIS AI', version: VERSION });
+    if (p === '/api/pair' && method === 'POST') {
+      const body = await readJson(req);
+      if (!pairing || Date.now() > pairing.expires) return send(res, 410, { error: '연결 코드가 만료되었습니다. PC에서 QR코드를 다시 표시하세요.' });
+      pairing.attempts++;
+      if (pairing.attempts > 5) { pairing = null; return send(res, 429, { error: '시도 횟수를 초과했습니다. QR코드를 다시 표시하세요.' }); }
+      if (String(body.code ?? '') !== pairing.code) return send(res, 403, { error: '연결 코드가 올바르지 않습니다' });
+      pairing = null;
+      const token = randomBytes(32).toString('hex');
+      const id = randomUUID();
+      const name = String(body.name ?? 'iPhone').slice(0, 40);
+      db.addDevice(id, name, sha256(token));
+      broadcast({ type: 'devices', devices: db.listDevices() });
+      bus.emit('paired', { id, name });
+      log('기기 등록:', name);
+      return send(res, 200, { token, id, name });
+    }
+
+    const token = (req.headers['x-jarvis-token'] as string) || url.searchParams.get('token');
+    const who = authenticate(token);
+    if (!who) return send(res, 401, { error: isMobile ? '등록되지 않은 기기입니다. PC에서 QR코드로 다시 연결하세요.' : '인증 실패' });
+    const desktopOnly = () => { if (who.kind !== 'desktop') { send(res, 403, { error: 'PC에서만 가능한 기능입니다' }); return true; } return false; };
+
+    if (p === '/api/health') return send(res, 200, await healthReport());
+
+    if (p === '/api/settings' && method === 'GET') return send(res, 200, db.getSettings());
+    if (p === '/api/settings' && method === 'PUT') {
+      const body = await readJson(req);
+      const updated: any = {};
+      for (const section of Object.keys(body) as SettingsSection[]) {
+        if (!(section in DEFAULT_SETTINGS)) continue;
+        if (who.kind === 'device' && (section === 'desktop' || section === 'mobile' || section === 'ai')) continue;
+        updated[section] = db.updateSection(section, body[section]);
+      }
+      if (updated.voice) whisper.opts.model = updated.voice.whisperModel;
+      const all = db.getSettings();
+      broadcast({ type: 'settings', settings: all });
+      bus.emit('settings', all);
+      return send(res, 200, all);
+    }
+    if (p === '/api/settings/reset' && method === 'POST') {
+      if (desktopOnly()) return;
+      const all = db.resetSettings();
+      broadcast({ type: 'settings', settings: all });
+      bus.emit('settings', all);
+      return send(res, 200, all);
+    }
+
+    if (p === '/api/dictionary' && method === 'GET') return send(res, 200, db.listDictionary());
+    if (p === '/api/dictionary' && method === 'POST') {
+      const b = await readJson(req);
+      const e = db.addDictionary(String(b.heard ?? ''), String(b.intended ?? ''), b.confirmed !== false);
+      broadcast({ type: 'dictionary', dictionary: db.listDictionary() });
+      return send(res, 200, e);
+    }
+    const dm = p.match(/^\/api\/dictionary\/(\d+)$/);
+    if (dm && method === 'DELETE') {
+      db.deleteDictionary(Number(dm[1]));
+      broadcast({ type: 'dictionary', dictionary: db.listDictionary() });
+      return send(res, 200, { ok: true });
+    }
+    if (p === '/api/recognitions') return send(res, 200, db.recentRecognitions(50));
+
+    if (p === '/api/history' && method === 'GET') return send(res, 200, db.recentHistory(Number(url.searchParams.get('limit') ?? 100)));
+    if (p === '/api/history' && method === 'DELETE') { db.clearHistory(); broadcast({ type: 'history-cleared' }); return send(res, 200, { ok: true }); }
+
+    if (p === '/api/profile' && method === 'GET') return send(res, 200, db.getProfile());
+    if (p === '/api/profile' && method === 'POST') {
+      const b = await readJson(req);
+      for (const [k, v] of Object.entries(b)) if (/^[a-zA-Z0-9_.-]{1,40}$/.test(k)) db.setProfile(k, v);
+      broadcast({ type: 'profile', profile: db.getProfile() });
+      return send(res, 200, db.getProfile());
+    }
+
+    // ----- 음성 인식 -----
+    if (p === '/api/stt' && method === 'POST') {
+      const body = await readBody(req);
+      const mode = url.searchParams.get('mode') ?? 'utterance';
+      let audio = decodeWav(new Uint8Array(body));
+      audio = resample(audio, 16000);
+      const level = rms(audio.samples);
+      const wav = encodeWav({ sampleRate: 16000, samples: normalizePeak(audio.samples) });
+      const s = db.getSettings();
+      if (s.voice.saveRecordingsConsent) {
+        const dir = join(opts.dataDir, 'recordings');
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, `${Date.now()}.wav`), wav);
+      }
+      let raw = '';
+      try { raw = await whisper.transcribe(wav, sttPrompt()); } catch (e: any) { return send(res, 503, { error: e.message }); }
+      const dict = db.listDictionary();
+      const { text, corrections } = postProcessTranscript(raw, { dictionary: dict, phrases: db.frequentPhrases(), correction: s.voice.pronunciationCorrection });
+      for (const c of corrections) if (c.kind !== 'phrase') db.bumpDictionary(c.from);
+      if (text) db.logRecognition(raw, text);
+      const variants = [...s.voice.wakeWords, ...dict.filter((d) => d.intended.replace(/\s/g, '') === '자비스').map((d) => d.heard)];
+      const wake = detectWakeWord(text, variants);
+      return send(res, 200, { mode, raw, text, corrections, complete: isSentenceComplete(text), wake, level, seconds: audio.samples.length / 16000 });
+    }
+
+    // ----- 음성 합성 -----
+    if (p === '/api/tts' && method === 'POST') {
+      const b = await readJson(req);
+      const s = db.getSettings();
+      const voice = { ...s.voice, ...(b.preview ?? {}) };
+      try {
+        const r = await tts.synthesize(String(b.text ?? ''), voice);
+        if (!r) return send(res, 204, {});
+        return send(res, 200, r.wav, { 'content-type': 'audio/wav', 'x-tts-engine': r.engine, 'x-tts-voice': encodeURIComponent(r.voiceName) });
+      } catch (e: any) {
+        return send(res, 500, { error: e.message });
+      }
+    }
+    if (p === '/api/voices') return send(res, 200, await tts.listVoices());
+
+    // ----- AI 대화 (스트리밍) -----
+    if (p === '/api/chat' && method === 'POST') {
+      const b = await readJson(req);
+      const text = String(b.text ?? '').trim().slice(0, 2000);
+      if (!text) return send(res, 400, { error: '내용이 없습니다' });
+      const s = db.getSettings();
+      const st = await ollamaStatus(s.ai);
+      if (!st.ok || !st.model) return send(res, 503, { error: st.detail });
+      const source = who.kind === 'device' ? `iphone:${who.name}` : 'desktop';
+      const history = db.recentHistory(s.ai.historyTurns * 2);
+      const messages: ChatMessage[] = [{ role: 'system', content: s.ai.systemPrompt + `\n현재 시각: ${new Date().toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' })}` }];
+      for (const h of history) messages.push({ role: h.role, content: h.text });
+      let userContent = text;
+      if (b.mode === 'easier') userContent = `${text}\n(방금 답변을 초등학생도 이해할 수 있게 더 쉽고 짧게 다시 설명해 주세요.)`;
+      messages.push({ role: 'user', content: userContent });
+      const userRow = db.addHistory('user', text, source);
+      db.rememberPhrase(text);
+      broadcast({ type: 'history', row: userRow });
+      res.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' });
+      const ac = new AbortController();
+      activeChats.add(ac);
+      req.on('close', () => { if (!res.writableEnded) ac.abort(); });
+      try {
+        const reply = await chatStream(s.ai, st.model, messages, (sentence) => res.write(JSON.stringify({ type: 'sentence', text: sentence }) + '\n'), ac.signal);
+        const row = db.addHistory('assistant', reply, source);
+        broadcast({ type: 'history', row });
+        res.end(JSON.stringify({ type: 'done', reply, model: st.model }) + '\n');
+      } catch (e: any) {
+        res.end(JSON.stringify({ type: 'error', message: ac.signal.aborted ? '중단됨' : e.message }) + '\n');
+      } finally { activeChats.delete(ac); }
+      return;
+    }
+
+    // ----- 명령 / 긴급 정지 -----
+    if (p === '/api/command' && method === 'POST') {
+      const b = await readJson(req);
+      const cmd = String(b.cmd ?? '');
+      if (who.kind === 'device' && !DEVICE_COMMANDS.has(cmd)) return send(res, 403, { error: 'PC에서만 가능한 명령입니다' });
+      bus.emit('command', { cmd, args: b.args ?? {}, from: who.kind });
+      broadcast({ type: 'command', cmd, args: b.args ?? {}, from: who.kind });
+      return send(res, 200, { ok: true });
+    }
+    if (p === '/api/emergency-stop' && method === 'POST') {
+      for (const ac of activeChats) ac.abort();
+      activeChats.clear();
+      bus.emit('emergency-stop');
+      broadcast({ type: 'emergency-stop' });
+      return send(res, 200, { ok: true });
+    }
+
+    // ----- iPhone 연결 -----
+    if (p === '/api/pair/start' && method === 'POST') {
+      if (desktopOnly()) return;
+      if (!mobileInfo.running) return send(res, 503, { error: 'iPhone 연결 서버가 꺼져 있습니다: ' + mobileInfo.error });
+      pairing = { code: String(randomInt(100000, 1000000)), expires: Date.now() + 5 * 60000, attempts: 0 };
+      const s = db.getSettings();
+      const host = s.mobile.vpnHost || mobileInfo.ips[0] || 'localhost';
+      const pairUrl = `https://${host}:${mobileInfo.httpsPort}/?pair=${pairing.code}`;
+      const certUrl = `http://${mobileInfo.ips[0] ?? 'localhost'}:${mobileInfo.certPort}/`;
+      const qr = await QRCode.toString(pairUrl, { type: 'svg', margin: 1, color: { dark: '#000000', light: '#ffffff' } });
+      const certQr = await QRCode.toString(certUrl, { type: 'svg', margin: 1 });
+      return send(res, 200, { code: pairing.code, url: pairUrl, certUrl, qr, certQr, expires: pairing.expires, ips: mobileInfo.ips });
+    }
+    if (p === '/api/devices' && method === 'GET') return send(res, 200, db.listDevices());
+    const devm = p.match(/^\/api\/devices\/([\w-]+)$/);
+    if (devm && method === 'DELETE') {
+      const target = devm[1] === 'me' && who.kind === 'device' ? who.id : devm[1];
+      if (who.kind === 'device' && who.id !== target) return send(res, 403, { error: '권한 없음' });
+      db.removeDevice(target);
+      kick(target);
+      broadcast({ type: 'devices', devices: db.listDevices() });
+      return send(res, 200, { ok: true });
+    }
+    if (p === '/api/sync' && method === 'POST') {
+      const payload = { type: 'sync', settings: db.getSettings(), dictionary: db.listDictionary(), history: db.recentHistory(50), profile: db.getProfile() };
+      broadcast(payload);
+      return send(res, 200, payload);
+    }
+    return send(res, 404, { error: '없는 API: ' + p });
+  }
+
+  function makeHandler(isMobile: boolean) {
+    return async (req: http.IncomingMessage, res: http.ServerResponse) => {
+      try {
+        const url = new URL(req.url ?? '/', 'http://x');
+        if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url, isMobile);
+        if (isMobile && (url.pathname === '/overlay.html' || url.pathname === '/panel.html')) return send(res, 404, { error: '없음' });
+        return serveStatic(res, url.pathname, isMobile);
+      } catch (e: any) {
+        log('요청 오류', e?.message);
+        if (!res.headersSent) send(res, 500, { error: e?.message ?? '서버 오류' });
+        else res.end();
+      }
+    };
+  }
+
+  function attachWs(server: http.Server | https.Server) {
+    const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+    server.on('upgrade', (req, socket, head) => {
+      const url = new URL(req.url ?? '/', 'http://x');
+      if (url.pathname !== '/ws') return socket.destroy();
+      const who = authenticate(url.searchParams.get('token'));
+      if (!who) { socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n'); return socket.destroy(); }
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        clients.set(ws, who);
+        ws.send(JSON.stringify({ type: 'hello', version: VERSION, principal: who.kind, settings: db.getSettings(), dictionary: db.listDictionary(), history: db.recentHistory(50), profile: db.getProfile(), devices: db.listDevices() }));
+        broadcast({ type: 'clients', count: clients.size, devices: [...clients.values()].filter((c) => c.kind === 'device').map((c: any) => c.name) });
+        let alive = true;
+        ws.on('pong', () => { alive = true; });
+        const ping = setInterval(() => { if (!alive) return ws.terminate(); alive = false; ws.ping(); }, 15000);
+        ws.on('message', (data) => {
+          try {
+            const m = JSON.parse(String(data));
+            if (m.type === 'state') broadcast({ type: 'state', from: who.kind === 'device' ? who.name : 'desktop', state: m.state, text: typeof m.text === 'string' ? m.text.slice(0, 300) : undefined }, ws);
+          } catch { /* 무시 */ }
+        });
+        ws.on('close', () => {
+          clearInterval(ping);
+          clients.delete(ws);
+          broadcast({ type: 'clients', count: clients.size, devices: [...clients.values()].filter((c) => c.kind === 'device').map((c: any) => c.name) });
+        });
+      });
+    });
+  }
+
+  // ---------- 데스크톱 서버 (127.0.0.1 전용) ----------
+  const desktopServer = http.createServer(makeHandler(false));
+  attachWs(desktopServer);
+  await new Promise<void>((r, j) => { desktopServer.once('error', j); desktopServer.listen(opts.desktopPort ?? 0, '127.0.0.1', () => r()); });
+  const desktopPort = (desktopServer.address() as any).port as number;
+  const desktopUrl = `http://127.0.0.1:${desktopPort}`;
+  log('데스크톱 서버:', desktopUrl);
+
+  // ---------- iPhone 서버 (내부망 HTTPS) ----------
+  const mobileInfo = { running: false, httpsPort: 0, certPort: 0, ips: [] as string[], error: '' };
+  let mobileServer: https.Server | null = null;
+  let certServer: http.Server | null = null;
+  if (opts.enableMobile !== false && settings0.mobile.enabled) {
+    try {
+      const certs = ensureCertificates(join(opts.dataDir, 'certs'), [settings0.mobile.vpnHost]);
+      mobileServer = https.createServer({ key: certs.key, cert: certs.cert }, makeHandler(true));
+      attachWs(mobileServer);
+      const hp = opts.mobilePortOverride ?? settings0.mobile.httpsPort;
+      await new Promise<void>((r, j) => { mobileServer!.once('error', j); mobileServer!.listen(hp, '0.0.0.0', () => r()); });
+      mobileInfo.httpsPort = (mobileServer.address() as any).port;
+      // 인증서 설치 안내 페이지 (HTTP, 인증서 파일만 제공)
+      certServer = http.createServer((req, res) => {
+        const u = new URL(req.url ?? '/', 'http://x');
+        if (u.pathname === '/JARVIS_CA.crt' || u.pathname === '/JARVIS_CA.cer') {
+          res.writeHead(200, { 'content-type': 'application/x-x509-ca-cert', 'content-disposition': 'attachment; filename="JARVIS_CA.crt"' });
+          return res.end(certs.caCertDer);
+        }
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end(certGuideHtml(mobileInfo.httpsPort, certs.ips));
+      });
+      const cp = opts.certPortOverride ?? settings0.mobile.certPort;
+      await new Promise<void>((r, j) => { certServer!.once('error', j); certServer!.listen(cp, '0.0.0.0', () => r()); });
+      mobileInfo.certPort = (certServer.address() as any).port;
+      mobileInfo.ips = certs.ips.length ? certs.ips : lanAddresses();
+      mobileInfo.running = true;
+      log('iPhone 서버:', mobileInfo.ips.map((ip) => `https://${ip}:${mobileInfo.httpsPort}`).join(', '));
+    } catch (e: any) {
+      mobileInfo.error = e?.code === 'EADDRINUSE' ? '포트가 이미 사용 중입니다 (설정에서 포트를 바꾸세요)' : String(e?.message ?? e);
+      log('iPhone 서버 시작 실패:', mobileInfo.error);
+    }
+  }
+
+  // 음성 인식 엔진 미리 시작 (실패해도 앱은 계속)
+  whisper.ensureRunning().then(() => log('음성 인식 엔진 준비됨'), (e) => log('음성 인식 엔진:', e.message));
+
+  return {
+    db, bus, whisper, tts, desktopToken, desktopUrl, desktopPort, mobileInfo, broadcast,
+    async close() {
+      whisper.stop();
+      for (const ws of clients.keys()) ws.terminate();
+      await Promise.all([desktopServer, mobileServer, certServer].filter(Boolean).map((s) => new Promise((r) => s!.close(() => r(null)))));
+      db.close();
+    },
+  };
+}
+
+export type JarvisServer = Awaited<ReturnType<typeof createJarvisServer>>;
+
+function certGuideHtml(port: number, ips: string[]) {
+  return `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>자비스 iPhone 보안 인증서</title><style>body{font-family:-apple-system,sans-serif;background:#020617;color:#e0f2fe;padding:20px;font-size:19px;line-height:1.6}
+a.b{display:block;background:#38bdf8;color:#020617;text-align:center;padding:18px;border-radius:14px;font-weight:700;text-decoration:none;margin:16px 0}
+li{margin:8px 0}</style></head><body><h1>J.A.R.V.I.S 보안 연결 준비</h1>
+<p>iPhone에서 마이크를 사용하려면 보안 연결(HTTPS)이 필요합니다. 아래 순서대로 한 번만 설정하세요.</p>
+<a class="b" href="/JARVIS_CA.crt">1. 자비스 인증서 내려받기</a>
+<ol><li>"허용"을 누르면 프로파일이 다운로드됩니다.</li>
+<li><b>설정 앱 → 프로파일이 다운로드됨 → 설치</b></li>
+<li><b>설정 → 일반 → 정보 → 인증서 신뢰 설정</b>에서 "ASTRA JARVIS Local CA"를 켭니다.</li>
+<li>PC 자비스 화면의 QR코드를 iPhone 카메라로 찍으면 연결됩니다.</li></ol>
+${ips.map((ip) => `<a class="b" href="https://${ip}:${port}/">2. 자비스 열기 (${ip})</a>`).join('')}
+</body></html>`;
+}

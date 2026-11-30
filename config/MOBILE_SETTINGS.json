@@ -1,0 +1,6 @@
+{
+  "enabled": true,
+  "httpsPort": 8443,
+  "certPort": 8080,
+  "vpnHost": ""
+}

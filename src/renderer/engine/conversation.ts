@@ -1,0 +1,412 @@
+// 자비스 대화 엔진: 호출어 대기 → 등장 → 듣기(10초 대기) → 발음 보정 → AI 답변 → 음성 → 연속 대화 → 대기
+import { JarvisApi, ApiError } from './api';
+import { AudioHub } from './audio';
+import { Endpointer, trimTrailingSilence, type VadEvent } from '../../shared/vad';
+import { encodeWav } from '../../shared/wav';
+import { isSelfEcho, splitSentences } from '../../shared/korean';
+import { parseCommand, type ParsedCommand } from '../../shared/commands';
+import { DEFAULT_SETTINGS, sensitivityRatio, type AllSettings } from '../../shared/settings';
+
+export type JarvisState = 'off' | 'standby' | 'waking' | 'listening' | 'thinking' | 'speaking' | 'stopped';
+
+export const STATE_LABEL: Record<JarvisState, string> = {
+  off: '마이크 꺼짐',
+  standby: '대기 중 · "자비스"라고 불러주세요',
+  waking: '자비스 등장',
+  listening: '듣고 있습니다',
+  thinking: '생각 중',
+  speaking: '말하는 중',
+  stopped: '긴급 정지됨',
+};
+
+type Listener = (payload: any) => void;
+
+export class JarvisEngine {
+  api: JarvisApi;
+  audio = new AudioHub();
+  state: JarvisState = 'off';
+  settings: AllSettings = DEFAULT_SETTINGS;
+  private ep = new Endpointer();
+  private listeners = new Map<string, Set<Listener>>();
+  private recentSpeech: string[] = [];
+  private lastReply = '';
+  private lastUserText = '';
+  private chatAbort: AbortController | null = null;
+  private idleTimer: number | null = null;
+  private checkpointSeq = 0;
+  private sttBusy = false;
+  private speakQueue: Promise<void> = Promise.resolve();
+  private generation = 0; // 긴급 정지/중단 시 진행 중 작업 무효화
+  /** 녹음 테스트/목소리 등록 중에는 대화 처리 중지 */
+  private recorder: ((e: VadEvent) => void) | null = null;
+  /** 이 기기에서 호출어 대기를 할지 (모바일은 화면이 켜져 있을 때만) */
+  wakeWordEnabled = true;
+  /** false면 녹음 테스트/미리 듣기 전용 (제어판 보조 엔진): 대화를 시작하지 않는다 */
+  conversationEnabled = true;
+  /** 말 끊기 시 이미 대기 중인 다음 문장까지 모두 취소하기 위한 번호 */
+  private speechEpoch = 0;
+
+  constructor(api: JarvisApi) {
+    this.api = api;
+    this.audio.onFrame = (f) => this.onFrame(f);
+  }
+
+  on(evt: string, cb: Listener) { if (!this.listeners.has(evt)) this.listeners.set(evt, new Set()); this.listeners.get(evt)!.add(cb); return () => this.listeners.get(evt)!.delete(cb); }
+  private emit(evt: string, payload?: any) { this.listeners.get(evt)?.forEach((cb) => { try { cb(payload); } catch (e) { console.error(e); } }); }
+
+  private setState(s: JarvisState, text?: string) {
+    if (this.state === s && !text) return;
+    this.state = s;
+    this.emit('state', { state: s, label: STATE_LABEL[s], text });
+    this.applyVad();
+  }
+
+  applySettings(s: AllSettings) {
+    this.settings = s;
+    this.audio.setVolume(s.voice.volume);
+    this.applyVad();
+  }
+
+  /** 상태별 음성 구간 검출 설정 */
+  private applyVad() {
+    const v = this.settings.voice;
+    const profile = (this.settings as any)._profile ?? {};
+    const ratio = sensitivityRatio(v.micSensitivity);
+    // 느리게 말하는 사용자는 짧은 멈춤 판단을 늦춘다 (목소리 등록 결과 반영)
+    const quick = Math.round(Math.min(2000, Math.max(700, profile.quickSilenceMs ?? 900)));
+    if (this.state === 'standby') {
+      this.ep.setOptions({ ratio, pauseSeconds: 0.8, quickSilenceMs: 999999, maxUtteranceSec: 6, minSpeechMs: 200 });
+      this.ep.thresholdBoost = 1;
+    } else if (this.state === 'speaking') {
+      // 자비스 음성이 마이크로 들어와도 오인식하지 않도록 임계값을 높임 (사용자가 크게 말하면 말을 끊을 수 있음)
+      this.ep.setOptions({ ratio, pauseSeconds: v.pauseSeconds, quickSilenceMs: quick, maxUtteranceSec: 60, minSpeechMs: 380 });
+      this.ep.thresholdBoost = v.echoCancellation ? 2.5 : 4;
+    } else {
+      this.ep.setOptions({ ratio, pauseSeconds: v.pauseSeconds, quickSilenceMs: quick, maxUtteranceSec: 60, minSpeechMs: 220 });
+      this.ep.thresholdBoost = 1;
+    }
+  }
+
+  // ---------------- 마이크 ----------------
+  async micOn() {
+    if (this.state === 'stopped') this.state = 'off';
+    await this.audio.startMic({ echoCancellation: this.settings.voice.echoCancellation, noiseSuppression: this.settings.voice.noiseSuppression });
+    this.ep.reset();
+    if (this.state === 'off') this.setState(this.wakeWordEnabled ? 'standby' : 'listening');
+    this.emit('mic', true);
+  }
+  micOff() {
+    this.audio.stopMic();
+    this.ep.reset();
+    this.clearIdle();
+    if (this.state === 'standby' || this.state === 'listening') this.setState('off');
+    this.emit('mic', false);
+  }
+
+  // ---------------- 오디오 프레임 처리 ----------------
+  private onFrame(f: Float32Array) {
+    const events = this.ep.push(f);
+    for (const e of events) {
+      if (this.recorder) { this.recorder(e); continue; }
+      if (!this.conversationEnabled) continue;
+      this.handleVad(e);
+    }
+  }
+
+  private handleVad(e: VadEvent) {
+    const st = this.state;
+    if (e.type === 'speech-start') {
+      this.clearIdle();
+      this.checkpointSeq++;
+      if (st === 'speaking') {
+        // 사용자가 말하면 자비스 음성 중단 (말 끊기): 남은 문장과 생성 중인 답변까지 취소
+        this.generation++;
+        this.cancelThinking();
+        this.interruptSpeech();
+        this.setState('listening');
+      } else if (st === 'thinking') {
+        this.cancelThinking();
+        this.setState('listening');
+      }
+      this.emit('user-speaking', true);
+      return;
+    }
+    if (e.type === 'discard') { this.emit('user-speaking', false); return; }
+    if (e.type === 'checkpoint') {
+      if (st !== 'listening') return;
+      // 잠깐 멈춤: 문장이 끝났는지 미리 인식해 보고, 완결 문장이면 바로 처리 (아니면 최대 10초 대기)
+      const seq = this.checkpointSeq;
+      const wav = this.toWav(e.audio);
+      this.api.stt(wav, 'utterance').then((r) => {
+        if (seq !== this.checkpointSeq || this.state !== 'listening' || !this.ep.isSpeaking) return;
+        this.emit('transcript', { ...r, final: false });
+        if (r.text && r.complete) {
+          this.ep.reset();
+          this.emit('user-speaking', false);
+          this.handleUtterance(r.text, r.raw);
+        } else {
+          this.emit('waiting', { seconds: this.settings.voice.pauseSeconds, text: r.text });
+        }
+      }).catch(() => { /* 최종 인식에서 처리 */ });
+      return;
+    }
+    if (e.type === 'end') {
+      this.emit('user-speaking', false);
+      this.checkpointSeq++;
+      if (st === 'standby') return void this.handleWakeCandidate(e.audio);
+      if (st === 'listening') return void this.recognizeAndHandle(e.audio);
+    }
+  }
+
+  private toWav(samples: Float32Array) {
+    return encodeWav({ sampleRate: 16000, samples: trimTrailingSilence(samples, 16000, this.ep.threshold, 350) });
+  }
+
+  private async handleWakeCandidate(audio: Float32Array) {
+    if (!this.wakeWordEnabled || this.sttBusy || audio.length < 16000 * 0.3) return;
+    this.sttBusy = true;
+    try {
+      const r = await this.api.stt(this.toWav(audio), 'wake');
+      if (r.wake.found && this.state === 'standby') {
+        this.emit('transcript', { ...r, final: true });
+        await this.wake(r.wake.rest);
+      }
+    } catch (err) {
+      this.reportError(err);
+    } finally { this.sttBusy = false; }
+  }
+
+  private async recognizeAndHandle(audio: Float32Array) {
+    const gen = this.generation;
+    this.setState('thinking', '인식 중…');
+    try {
+      const r = await this.api.stt(this.toWav(audio), 'utterance');
+      if (gen !== this.generation) return;
+      this.emit('transcript', { ...r, final: true });
+      if (!r.text) { this.setState('listening'); this.startIdle(); return; }
+      await this.handleUtterance(r.text, r.raw);
+    } catch (err) {
+      this.reportError(err);
+      if (gen === this.generation && this.state === 'thinking') { this.setState('listening'); this.startIdle(); }
+    }
+  }
+
+  // ---------------- 호출 / 대기 ----------------
+  /** 자비스 등장. rest가 있으면 인사 없이 바로 처리 ("자비스 날씨 알려줘") */
+  async wake(rest = '') {
+    if (this.state === 'stopped') this.state = 'off';
+    if (!this.audio.micOn) { try { await this.micOn(); } catch (e) { this.reportError(e); } }
+    this.generation++;
+    this.setState('waking');
+    this.emit('wake');
+    await new Promise((r) => setTimeout(r, 650)); // 로고 확대/발광 연출 시간
+    if (rest && rest.replace(/\s/g, '').length >= 2) {
+      await this.handleUtterance(rest, rest);
+      return;
+    }
+    await this.speak(this.settings.voice.greeting);
+    this.setState('listening');
+    this.startIdle();
+  }
+
+  standby(spoken = true) {
+    this.generation++;
+    this.cancelThinking();
+    this.interruptSpeech();
+    this.clearIdle();
+    this.ep.reset();
+    this.setState(this.audio.micOn ? (this.wakeWordEnabled ? 'standby' : 'off') : 'off');
+    this.emit('sleep', { spoken });
+  }
+
+  /** 긴급 정지: 마이크와 음성 출력 즉시 중단 */
+  emergencyStop() {
+    this.generation++;
+    this.cancelThinking();
+    this.interruptSpeech();
+    this.clearIdle();
+    this.audio.stopMic();
+    this.ep.reset();
+    this.state = 'stopped';
+    this.emit('state', { state: 'stopped', label: STATE_LABEL.stopped });
+    this.emit('mic', false);
+    this.emit('sleep', { spoken: false });
+  }
+
+  private startIdle() {
+    this.clearIdle();
+    if (!this.settings.voice.continuousConversation) { this.standby(); return; }
+    this.idleTimer = window.setTimeout(() => {
+      if (this.state === 'listening' && !this.ep.isSpeaking && this.wakeWordEnabled) this.standby();
+    }, this.settings.voice.idleToStandbySeconds * 1000);
+  }
+  private clearIdle() { if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; } }
+
+  // ---------------- 발화 처리 ----------------
+  async handleUtterance(text: string, raw = text) {
+    // 자비스 자신의 목소리가 다시 들어온 경우 무시
+    if (isSelfEcho(text, this.recentSpeech)) {
+      this.emit('ignored', { text, reason: '자비스 자신의 음성' });
+      this.setState('listening');
+      this.startIdle();
+      return;
+    }
+    const cmd = parseCommand(text);
+    if (cmd) return this.runCommand(cmd, text);
+    this.lastUserText = text;
+    await this.ask(text);
+    void raw;
+  }
+
+  async ask(text: string, mode?: 'easier') {
+    const gen = ++this.generation;
+    this.cancelThinking();
+    this.setState('thinking');
+    this.emit('user-text', text);
+    const ac = new AbortController();
+    this.chatAbort = ac;
+    let first = true;
+    try {
+      const reply = await this.api.chat(text, (sentence) => {
+        if (gen !== this.generation) return;
+        this.emit('reply-sentence', sentence);
+        // 첫 문장이 오자마자 말하기 시작 (빠른 응답)
+        this.enqueueSpeech(sentence, gen);
+        if (first) { first = false; }
+      }, ac.signal, mode);
+      if (gen !== this.generation) return;
+      this.lastReply = reply;
+      this.emit('reply', reply);
+      await this.speakQueue;
+      if (gen !== this.generation) return;
+      this.setState('listening');
+      this.startIdle();
+    } catch (err: any) {
+      if (gen !== this.generation || err?.name === 'AbortError') return;
+      this.reportError(err);
+      const msg = err instanceof ApiError && err.status === 503 ? err.message : '죄송합니다. 답변을 만드는 중에 문제가 생겼습니다.';
+      await this.speak(msg.split('(')[0]);
+      this.setState('listening');
+      this.startIdle();
+    } finally {
+      if (this.chatAbort === ac) this.chatAbort = null;
+    }
+  }
+
+  private cancelThinking() { this.chatAbort?.abort(); this.chatAbort = null; }
+
+  private async runCommand(cmd: ParsedCommand, text: string) {
+    const v = this.settings.voice;
+    const say = (s: string) => this.speak(s).then(() => { if (this.state === 'speaking' || this.state === 'thinking') this.setState('listening'); this.startIdle(); });
+    this.emit('command', cmd);
+    switch (cmd.intent) {
+      case 'emergency_stop': this.api.emergencyStop().catch(() => {}); return this.emergencyStop();
+      case 'stop_speaking': this.interruptSpeech(); this.setState('listening'); this.startIdle(); return;
+      case 'standby': await this.speak('네, 대기하겠습니다. 필요하시면 자비스라고 불러주세요.'); return this.standby();
+      case 'repeat': return say(this.lastReply || '아직 드린 말씀이 없습니다.');
+      case 'explain_easier': return this.ask(this.lastUserText || text, 'easier');
+      case 'hologram_show': case 'hologram_hide': case 'fullscreen': case 'small':
+        this.emit('ui-command', cmd.intent);
+        return say(cmd.intent === 'hologram_hide' ? '홀로그램을 숨겼습니다.' : cmd.intent === 'small' ? '작은 화면으로 바꿨습니다.' : cmd.intent === 'fullscreen' ? '전체 화면으로 바꿨습니다.' : '홀로그램을 표시합니다.');
+      case 'volume_up': case 'volume_down': {
+        const vol = Math.round(Math.min(1, Math.max(0.1, v.volume + (cmd.intent === 'volume_up' ? 0.15 : -0.15))) * 100) / 100;
+        await this.saveVoice({ volume: vol });
+        return say(`자비스 목소리 크기를 ${Math.round(vol * 100)}퍼센트로 맞췄습니다.`);
+      }
+      case 'speed_up': case 'speed_down': {
+        const sp = Math.round(Math.min(2, Math.max(0.5, v.speed + (cmd.intent === 'speed_up' ? 0.1 : -0.1))) * 10) / 10;
+        await this.saveVoice({ speed: sp });
+        return say(`말하는 속도를 ${sp}배로 맞췄습니다.`);
+      }
+      case 'mic_off':
+        await this.speak('마이크를 끄겠습니다. 다시 켜려면 화면의 마이크 버튼을 눌러주세요.');
+        return this.micOff();
+      case 'remember_pronunciation':
+        try {
+          await this.api.addDictionary(cmd.heard!, cmd.intended!);
+          return say(`알겠습니다. 앞으로 ${cmd.heard}라고 들리면 ${cmd.intended}로 이해하겠습니다.`);
+        } catch (e) { this.reportError(e); return say('발음 사전에 저장하지 못했습니다.'); }
+    }
+  }
+
+  private async saveVoice(patch: Partial<AllSettings['voice']>) {
+    try { this.applySettings(await this.api.saveSettings({ voice: patch })); } catch (e) { this.reportError(e); }
+  }
+
+  // ---------------- 말하기 ----------------
+  private enqueueSpeech(text: string, gen: number) {
+    // 다음 문장의 음성을 미리 합성해 두고 순서대로 재생
+    const audioP = this.fetchTts(text).catch(() => null);
+    const epoch = this.speechEpoch;
+    this.speakQueue = this.speakQueue.then(async () => {
+      if (gen !== this.generation || epoch !== this.speechEpoch) return;
+      await this.playSpeech(text, await audioP, gen);
+    });
+  }
+
+  async speak(text: string, preview?: any): Promise<void> {
+    const gen = this.generation;
+    const epoch = this.speechEpoch;
+    const audio = await this.fetchTts(text, preview).catch(() => null);
+    if (gen !== this.generation || epoch !== this.speechEpoch) return;
+    await this.playSpeech(text, audio, gen);
+  }
+
+  private fetchTts(text: string, preview?: any) {
+    if (this.settings.voice.ttsEngine === 'browser') return Promise.resolve(null);
+    return this.api.tts(text, preview);
+  }
+
+  private async playSpeech(text: string, wav: ArrayBuffer | null, gen: number) {
+    if (gen !== this.generation) return;
+    this.recentSpeech.push(...splitSentences(text));
+    this.recentSpeech = this.recentSpeech.slice(-8);
+    this.setState('speaking', text);
+    this.emit('speaking', text);
+    if (wav) await this.audio.play(wav);
+    else await this.audio.speakBrowser(text, { speed: this.settings.voice.speed, volume: this.settings.voice.volume, deep: this.settings.voice.pitchPreset !== 'natural' });
+  }
+
+  interruptSpeech() {
+    this.speechEpoch++;
+    this.speakQueue = Promise.resolve();
+    this.audio.stopPlayback();
+  }
+
+  // ---------------- 녹음 테스트 / 목소리 등록 ----------------
+  /** 한 문장 녹음 → 인식 결과 반환. 대화 처리는 잠시 멈춘다. */
+  async recordOnce(o: { timeoutMs?: number; pauseSeconds?: number } = {}): Promise<{ audio: Float32Array; result: Awaited<ReturnType<JarvisApi['stt']>>; noiseFloor: number; speechRms: number; seconds: number }> {
+    if (!this.audio.micOn) await this.micOn();
+    this.interruptSpeech();
+    const prevOpts = { ...this.ep.opts };
+    this.ep.reset();
+    this.ep.thresholdBoost = 1;
+    this.ep.setOptions({ pauseSeconds: o.pauseSeconds ?? 1.6, quickSilenceMs: 999999, maxUtteranceSec: 20, minSpeechMs: 200 });
+    const noiseFloor = this.ep.noiseFloor;
+    try {
+      const audio = await new Promise<Float32Array>((resolve, reject) => {
+        const t = setTimeout(() => { this.recorder = null; reject(new Error('말소리가 들리지 않았습니다. 마이크를 확인하고 다시 시도하세요.')); }, o.timeoutMs ?? 15000);
+        this.recorder = (e) => {
+          if (e.type === 'speech-start') this.emit('user-speaking', true);
+          if (e.type === 'end') { clearTimeout(t); this.recorder = null; this.emit('user-speaking', false); resolve(e.audio); }
+        };
+      });
+      let s = 0, n = 0;
+      for (let i = 0; i < audio.length; i++) { const a = Math.abs(audio[i]); if (a > noiseFloor * 2) { s += a * a; n++; } }
+      const result = await this.api.stt(this.toWav(audio), 'test');
+      return { audio, result, noiseFloor, speechRms: Math.sqrt(s / Math.max(1, n)), seconds: audio.length / 16000 };
+    } finally {
+      this.recorder = null;
+      this.ep.setOptions(prevOpts);
+      this.ep.reset();
+      this.applyVad();
+    }
+  }
+
+  private reportError(err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    this.emit('error', msg);
+  }
+
+  getLevels() { return this.audio.levels(); }
+}
