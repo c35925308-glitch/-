@@ -214,3 +214,12 @@ describe('목소리 등록: 발음 사전 후보 제안', () => {
     expect(proposeCorrections('음악 소리 줄여줘', '음악 소리 줄여줘.')).toEqual([]);
   });
 });
+
+describe('명령어가 들어 있는 새 질문', () => {
+  it('짧으면 명령, 내용이 붙으면 질문', () => {
+    expect(parseCommand('쉽게 설명해줘')?.intent).toBe('explain_easier');
+    expect(parseCommand('다시 쉽게 설명해줘')?.intent).toBe('explain_easier');
+    expect(parseCommand('양자역학을 쉽게 설명해줘')).toBeNull();
+    expect(parseCommand('지금 볼륨 올려')?.intent).toBe('volume_up');
+  });
+});

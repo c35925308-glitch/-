@@ -107,6 +107,24 @@ export class AudioHub {
     });
   }
 
+  /** 알림음 (실제 합성음, 자비스 볼륨 적용) */
+  async chime() {
+    await this.resume();
+    const t = this.ctx.currentTime;
+    for (const [i, f] of [880, 1320, 1760].entries()) {
+      const o = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      o.frequency.value = f;
+      g.gain.setValueAtTime(0, t + i * 0.18);
+      g.gain.linearRampToValueAtTime(0.35, t + i * 0.18 + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, t + i * 0.18 + 0.35);
+      o.connect(g).connect(this.outGain);
+      o.start(t + i * 0.18);
+      o.stop(t + i * 0.18 + 0.4);
+    }
+    await new Promise((r) => setTimeout(r, 800));
+  }
+
   stopPlayback() {
     if (this.current) {
       (this.current as any)._stop?.();

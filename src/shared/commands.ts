@@ -64,7 +64,8 @@ export function parseCommand(text: string): ParsedCommand | null {
       const cp = normalizeCommand(p);
       let s = 0;
       if (tn === cp) s = 1;
-      else if (tn.includes(cp) && cp.length >= 2) s = 0.9 + cp.length / 100;
+      // 긴 문장 속에 명령어가 들어 있는 경우("양자역학을 쉽게 설명해줘")는 새 질문이므로 명령으로 보지 않는다
+      else if (tn.includes(cp) && cp.length >= 2 && tn.length - cp.length <= 3) s = 0.9 + cp.length / 100;
       else s = similarity(tn, cp);
       if (!best || s > best.s) best = { intent: rule.intent, s };
     }

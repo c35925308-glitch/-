@@ -18,6 +18,8 @@ import { ensureCertificates, lanAddresses } from './certs';
 import { decodeWav, encodeWav, normalizePeak, resample, rms } from '../shared/wav';
 import { detectWakeWord, isSentenceComplete, postProcessTranscript, suggestCorrections } from '../shared/korean';
 import { WHISPER_MODELS, recommendModel } from '../shared/models';
+import { ALLOWED_APPS } from '../shared/assistant';
+import { spawn } from 'node:child_process';
 import { cpus, totalmem } from 'node:os';
 import { DEFAULT_SETTINGS, type SettingsSection } from '../shared/settings';
 
@@ -40,6 +42,16 @@ export interface ServerOptions {
   modelsDir?: string;
   ttsPlatform?: NodeJS.Platform;
   log?: (...a: any[]) => void;
+  /** 허용된 프로그램 실행 방법 (테스트에서 바꿔 끼움). 기본: Windows에서만 실행 */
+  appLauncher?: (cmd: string, args: string[]) => void;
+}
+
+function defaultLauncher(cmd: string, args: string[]) {
+  if (process.platform !== 'win32') throw new Error('Windows에서만 프로그램을 열 수 있습니다');
+  // 셸을 거치지 않고 고정된 실행 파일만 실행 (명령 주입 불가)
+  const p = spawn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: false, shell: false });
+  p.on('error', () => {});
+  p.unref();
 }
 
 type Principal = { kind: 'desktop' } | { kind: 'device'; id: string; name: string };
@@ -205,6 +217,42 @@ export async function createJarvisServer(opts: ServerOptions) {
       return send(res, 200, { ok: true });
     }
     if (p === '/api/recognitions') return send(res, 200, db.recentRecognitions(50));
+
+    // ----- 알람 / 타이머 -----
+    if (p === '/api/reminders' && method === 'GET') return send(res, 200, db.pendingReminders());
+    if (p === '/api/reminders' && method === 'POST') {
+      const b = await readJson(req);
+      const kind = b.kind === 'alarm' ? 'alarm' : 'timer';
+      const due = typeof b.ms === 'number' ? Date.now() + b.ms : Number(b.due);
+      if (!Number.isFinite(due) || due < Date.now() - 1000 || due > Date.now() + 366 * 86400000) return send(res, 400, { error: '알림 시간이 올바르지 않습니다' });
+      const r = db.addReminder(kind, String(b.label ?? ''), due, who.kind === 'device' ? `iphone:${who.name}` : 'desktop');
+      broadcast({ type: 'reminders', reminders: db.pendingReminders() });
+      return send(res, 200, r);
+    }
+    if (p === '/api/reminders' && method === 'DELETE') { db.clearReminders(); broadcast({ type: 'reminders', reminders: [] }); return send(res, 200, { ok: true }); }
+    const remm = p.match(/^\/api\/reminders\/(\d+)$/);
+    if (remm && method === 'DELETE') { db.deleteReminder(Number(remm[1])); broadcast({ type: 'reminders', reminders: db.pendingReminders() }); return send(res, 200, { ok: true }); }
+
+    // ----- 메모 -----
+    if (p === '/api/memos' && method === 'GET') return send(res, 200, db.listMemos());
+    if (p === '/api/memos' && method === 'POST') {
+      try { const m = db.addMemo(String((await readJson(req)).text ?? '')); broadcast({ type: 'memos', memos: db.listMemos() }); return send(res, 200, m); } catch (e: any) { return send(res, 400, { error: e.message }); }
+    }
+    if (p === '/api/memos' && method === 'DELETE') { db.clearMemos(); broadcast({ type: 'memos', memos: [] }); return send(res, 200, { ok: true }); }
+    const memm = p.match(/^\/api\/memos\/(\d+)$/);
+    if (memm && method === 'DELETE') { db.deleteMemo(Number(memm[1])); broadcast({ type: 'memos', memos: db.listMemos() }); return send(res, 200, { ok: true }); }
+
+    // ----- 허용된 PC 프로그램 열기 (PC에서만, 목록에 있는 것만) -----
+    if (p === '/api/apps' && method === 'GET') return send(res, 200, ALLOWED_APPS.map((a) => ({ id: a.id, label: a.label })));
+    if (p === '/api/apps/open' && method === 'POST') {
+      if (who.kind !== 'desktop') return send(res, 403, { error: '프로그램 열기는 PC에서만 할 수 있습니다' });
+      const wanted = String((await readJson(req)).app ?? '');
+      const app = ALLOWED_APPS.find((a) => a.id === wanted);
+      if (!app) return send(res, 400, { error: '허용되지 않은 프로그램입니다' });
+      try { (opts.appLauncher ?? defaultLauncher)(app.win.cmd, [...app.win.args]); } catch (e: any) { return send(res, 500, { error: e.message }); }
+      log('프로그램 실행:', app.label);
+      return send(res, 200, { ok: true, label: app.label });
+    }
     // 반복해서 다시 말한 기록으로 찾은 "추천 교정"
     if (p === '/api/suggestions') {
       const existing = db.listDictionary().map((d) => d.heard);
@@ -390,7 +438,7 @@ export async function createJarvisServer(opts: ServerOptions) {
       if (!who) { socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n'); return socket.destroy(); }
       wss.handleUpgrade(req, socket, head, (ws) => {
         clients.set(ws, who);
-        ws.send(JSON.stringify({ type: 'hello', version: VERSION, principal: who.kind, settings: db.getSettings(), dictionary: db.listDictionary(), history: db.recentHistory(50), profile: db.getProfile(), devices: db.listDevices() }));
+        ws.send(JSON.stringify({ type: 'hello', version: VERSION, principal: who.kind, settings: db.getSettings(), dictionary: db.listDictionary(), history: db.recentHistory(50), profile: db.getProfile(), devices: db.listDevices(), reminders: db.pendingReminders(), memos: db.listMemos() }));
         broadcast({ type: 'clients', count: clients.size, devices: [...clients.values()].filter((c) => c.kind === 'device').map((c: any) => c.name) });
         let alive = true;
         ws.on('pong', () => { alive = true; });
@@ -452,12 +500,31 @@ export async function createJarvisServer(opts: ServerOptions) {
     }
   }
 
+  // ---------- 알람 스케줄러 (재시작해도 유지) ----------
+  // 꺼져 있는 동안 지난 알림: 12시간 이내면 "놓친 알림"으로 바로 알리고, 그보다 오래되면 조용히 정리
+  for (const r of db.dueReminders(Date.now())) if (Date.now() - r.due > 12 * 3600000) db.markReminderFired(r.id);
+  const schedulerStart = Date.now();
+  const fireDue = () => {
+    // 시작 직후에는 화면(오버레이/iPhone)이 연결될 때까지 최대 20초 기다렸다가 알린다 (아무도 못 듣는 알림 방지)
+    if (clients.size === 0 && Date.now() - schedulerStart < 20000) return;
+    for (const r of db.dueReminders(Date.now())) {
+      db.markReminderFired(r.id);
+      const missed = Date.now() - r.due > 60000;
+      broadcast({ type: 'reminder', reminder: r, missed });
+      broadcast({ type: 'reminders', reminders: db.pendingReminders() });
+      bus.emit('reminder', { reminder: r, missed });
+      log('알림:', r.label);
+    }
+  };
+  const scheduler = setInterval(fireDue, 1000);
+
   // 음성 인식 엔진 미리 시작 (실패해도 앱은 계속)
   whisper.ensureRunning().then(() => log('음성 인식 엔진 준비됨'), (e) => log('음성 인식 엔진:', e.message));
 
   return {
     db, bus, whisper, tts, desktopToken, desktopUrl, desktopPort, mobileInfo, broadcast,
     async close() {
+      clearInterval(scheduler);
       whisper.stop();
       for (const ws of clients.keys()) ws.terminate();
       await Promise.all([desktopServer, mobileServer, certServer].filter(Boolean).map((s) => new Promise((r) => s!.close(() => r(null)))));

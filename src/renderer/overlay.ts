@@ -79,6 +79,7 @@ engine.on('sleep', () => { sub.textContent = ''; desk?.send('overlay:request-mod
 engine.on('transcript', (r) => { if (r.text) sub.innerHTML = `<span style="opacity:.75">나: ${escapeHtml(r.text)}</span>`; });
 engine.on('waiting', (w) => { sub.innerHTML = `<span style="opacity:.75">나: ${escapeHtml(w.text || '…')}</span><br><small style="opacity:.6">계속 말씀하세요 · 최대 ${w.seconds}초 기다립니다</small>`; });
 engine.on('speaking', (t) => { sub.textContent = t; });
+engine.on('reminder', ({ reminder }) => { sub.textContent = '⏰ ' + reminder.label; });
 engine.on('error', (m) => { showError(m); desk?.send('engine:error', m); });
 engine.on('ui-command', (c) => {
   const map: Record<string, string> = { hologram_show: 'hologram-show', hologram_hide: 'hologram-hide', fullscreen: 'fullscreen', small: 'small' };
@@ -110,6 +111,7 @@ const ws = api.connect((m) => {
   if (m.type === 'profile' && settings) applySettings({ ...settings, _profile: m.profile } as any);
   if (m.type === 'command') handleCommand(m.cmd, m.args);
   if (m.type === 'emergency-stop') engine.emergencyStop();
+  if (m.type === 'reminder') engine.announce(m.reminder, m.missed);
 }, (connected) => desk?.send('engine:server', connected));
 desk?.on('engine:command', ({ cmd, args }) => handleCommand(cmd, args));
 
