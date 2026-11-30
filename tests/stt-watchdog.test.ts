@@ -23,7 +23,8 @@ const hang = !fs.existsSync(${JSON.stringify(marker)});
 if (hang) fs.writeFileSync(${JSON.stringify(marker)}, 'x');
 http.createServer((req, res) => {
   if (req.url !== '/inference') return res.end('ok');
-  req.on('data', () => {}); req.on('end', () => { if (!hang) res.end(JSON.stringify({ text: '자비스' })); });
+  let body = ''; req.on('data', (c) => { body += c.toString('latin1'); });
+  req.on('end', () => { if (!hang) res.end(JSON.stringify({ text: body.includes('name="prompt"') ? '힌트있음' : '자비스' })); });
 }).listen(port, '127.0.0.1');
 `;
     const bin = join(dir, 'whisper', 'whisper-server');
@@ -37,10 +38,11 @@ http.createServer((req, res) => {
   });
   afterAll(() => { engine?.stop(); rmSync(dir, { recursive: true, force: true }); });
 
-  it('멈춘 인식은 제한 시간 뒤 중단하고 엔진을 다시 시작, 다음 인식은 정상', async () => {
+  it('멈춘 인식은 제한 시간 뒤 엔진을 다시 시작하고 힌트 없이 한 번 다시 인식', async () => {
     const wav = encodeWav({ sampleRate: 16000, samples: new Float32Array(16000) });
     const t0 = Date.now();
-    await expect(engine.transcribe(wav, '', 0.2)).rejects.toThrow('시간 초과');
+    // 첫 엔진은 멈춤 → 1.5초 뒤 재시작 → 힌트 없이 다시 인식해서 결과를 돌려준다 (사용자의 "자비스"를 잃지 않음)
+    expect(await engine.transcribe(wav, '자비스', 0.2)).toBe('자비스');
     expect(Date.now() - t0).toBeLessThan(8000);
     expect(engine.timeouts).toBe(1);
     expect(existsSync(join(dir, 'hung-once'))).toBe(true);

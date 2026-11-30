@@ -106,7 +106,7 @@ export class WhisperEngine {
     return run;
   }
 
-  private async transcribeNow(wav: Uint8Array, prompt: string, audioSeconds: number, signal?: AbortSignal): Promise<string> {
+  private async transcribeNow(wav: Uint8Array, prompt: string, audioSeconds: number, signal?: AbortSignal, retried = false): Promise<string> {
     await this.ensureRunning();
     const t0 = Date.now();
     const fd = new FormData();
@@ -123,7 +123,9 @@ export class WhisperEngine {
     if (prompt) fd.append('prompt', prompt.slice(0, 400));
     // 감시: 음성 길이에 비해 너무 오래 걸리면(최소 8초, 음성 길이의 6배) 중단하고 whisper-server를 다시 시작한다.
     // 처리 중인 요청은 whisper-server 안에서 취소할 수 없어, 그대로 두면 다음 "자비스"까지 늦어진다.
-    const budgetMs = Math.round(Math.max(this.minBudgetMs, audioSeconds * 6000)); // AbortSignal.timeout은 정수만 허용
+    // 느린 PC에서도 정상 인식을 끊지 않도록 이 PC에서 잰 평균 처리 시간의 4배까지 기다린다
+    const avgMs = this.recent.length ? this.recent.filter((x) => !x.timedOut).reduce((a, x) => a + x.ms, 0) / Math.max(1, this.recent.filter((x) => !x.timedOut).length) : 0;
+    const budgetMs = Math.round(Math.max(this.minBudgetMs, audioSeconds * 8000, avgMs * 4)); // AbortSignal.timeout은 정수만 허용
     const watchdog = AbortSignal.timeout(budgetMs);
     let r: Response;
     try {
@@ -131,7 +133,11 @@ export class WhisperEngine {
     } catch (e) {
       if (watchdog.aborted) {
         this.timeouts++;
+        this.note({ ms: Date.now() - t0, audioSeconds, promptChars: prompt.length, timedOut: true, retried });
         await this.restart();
+        // 반복 환각은 힌트(prompt) 때문에 생기는 경우가 많다 → 힌트 없이 한 번만 다시 인식
+        // (힌트가 없으면 "차비스"처럼 들려도 개인 발음 사전이 "자비스"로 고친다)
+        if (!retried && !signal?.aborted) return this.transcribeNow(wav, '', audioSeconds, signal, true);
         throw new Error('음성 인식 시간 초과 (엔진을 다시 시작했습니다)');
       }
       throw e;
@@ -139,6 +145,7 @@ export class WhisperEngine {
     if (!r.ok) throw new Error('음성 인식 실패: HTTP ' + r.status);
     const j = (await r.json()) as { text?: string; error?: string };
     if (j.error) throw new Error('음성 인식 실패: ' + j.error);
+    this.note({ ms: Date.now() - t0, audioSeconds, promptChars: prompt.length, timedOut: false, retried });
     if (audioSeconds >= 0.8) {
       const model = this.runningModel ?? this.opts.model;
       const s = this.stats.get(model) ?? { count: 0, totalRtf: 0 };
@@ -149,7 +156,13 @@ export class WhisperEngine {
   }
 
   /** 감시 기준 최소 시간 (테스트에서 줄일 수 있음) */
-  minBudgetMs = 8000;
+  minBudgetMs = 15000;
+  /** 최근 인식 기록 (진단용, 최대 20개) */
+  recent: Array<{ at: number; ms: number; audioSeconds: number; promptChars: number; timedOut: boolean; retried: boolean }> = [];
+  private note(x: { ms: number; audioSeconds: number; promptChars: number; timedOut: boolean; retried: boolean }) {
+    this.recent.push({ at: Date.now(), ...x });
+    if (this.recent.length > 20) this.recent.shift();
+  }
   timeouts = 0;
 
   /** 직접 실행한 whisper-server를 끄고 다시 켠다 (외부에서 실행된 서버는 건드리지 않음) */
