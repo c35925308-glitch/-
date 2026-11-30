@@ -55,6 +55,15 @@ export class JarvisApi {
   profile() { return this.json<Record<string, any>>('/api/profile'); }
   saveProfile(p: Record<string, any>) { return this.json('/api/profile', { method: 'POST', body: JSON.stringify(p) }); }
   recognitions() { return this.json<any[]>('/api/recognitions'); }
+  reminders() { return this.json<any[]>('/api/reminders'); }
+  addReminder(r: { kind: 'timer' | 'alarm'; label: string; ms?: number; due?: number }) { return this.json('/api/reminders', { method: 'POST', body: JSON.stringify(r) }); }
+  deleteReminder(id: number) { return this.json(`/api/reminders/${id}`, { method: 'DELETE' }); }
+  clearReminders() { return this.json('/api/reminders', { method: 'DELETE' }); }
+  memos() { return this.json<any[]>('/api/memos'); }
+  addMemo(text: string) { return this.json('/api/memos', { method: 'POST', body: JSON.stringify({ text }) }); }
+  deleteMemo(id: number) { return this.json(`/api/memos/${id}`, { method: 'DELETE' }); }
+  clearMemos() { return this.json('/api/memos', { method: 'DELETE' }); }
+  openApp(app: string) { return this.json('/api/apps/open', { method: 'POST', body: JSON.stringify({ app }) }); }
   suggestions() { return this.json<Array<{ heard: string; intended: string; count: number; example: string }>>('/api/suggestions'); }
   sttModels() { return this.json<any>('/api/stt/models'); }
   setSttModel(model: string) { return this.json('/api/stt/model', { method: 'POST', body: JSON.stringify({ model }) }); }

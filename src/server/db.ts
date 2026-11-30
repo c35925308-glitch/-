@@ -6,6 +6,8 @@ import { DEFAULT_SETTINGS, mergeSection, type AllSettings, type SettingsSection,
 import type { DictEntry } from '../shared/korean';
 
 export interface HistoryRow { id: number; role: 'user' | 'assistant'; text: string; ts: number; source: string }
+export interface ReminderRow { id: number; kind: 'timer' | 'alarm'; label: string; due: number; created: number; fired: number; source: string }
+export interface MemoRow { id: number; text: string; created: number }
 export interface DeviceRow { id: string; name: string; created: number; lastSeen: number }
 
 const SCHEMA = `
@@ -18,6 +20,8 @@ CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, tok
 CREATE TABLE IF NOT EXISTS voice_profile (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS recognition_log (id INTEGER PRIMARY KEY AUTOINCREMENT, raw TEXT NOT NULL, corrected TEXT NOT NULL, ts INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS reminders (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, label TEXT NOT NULL, due INTEGER NOT NULL, created INTEGER NOT NULL, fired INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL DEFAULT 'desktop');
+CREATE TABLE IF NOT EXISTS memos (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, created INTEGER NOT NULL);
 `;
 
 export class JarvisDB {
@@ -206,4 +210,30 @@ export class JarvisDB {
   }
   getMeta(key: string): string | undefined { return this.get<{ value: string }>('SELECT value FROM meta WHERE key = ?', [key])?.value; }
   setMeta(key: string, value: string) { this.run('INSERT INTO meta(key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', [key, value]); }
+
+  // ---------- 알람 / 타이머 ----------
+  addReminder(kind: 'timer' | 'alarm', label: string, due: number, source: string): ReminderRow {
+    label = label.trim().slice(0, 100) || (kind === 'timer' ? '타이머' : '알람');
+    if (!Number.isFinite(due)) throw new Error('시간이 올바르지 않습니다');
+    this.run('INSERT INTO reminders(kind, label, due, created, fired, source) VALUES (?,?,?,?,0,?)', [kind, label, Math.round(due), Date.now(), source]);
+    const id = this.get<{ id: number }>('SELECT last_insert_rowid() AS id')!.id;
+    return this.get<ReminderRow>('SELECT * FROM reminders WHERE id = ?', [id])!;
+  }
+  pendingReminders(): ReminderRow[] { return this.all<ReminderRow>('SELECT * FROM reminders WHERE fired = 0 ORDER BY due'); }
+  dueReminders(now: number): ReminderRow[] { return this.all<ReminderRow>('SELECT * FROM reminders WHERE fired = 0 AND due <= ? ORDER BY due', [now]); }
+  markReminderFired(id: number) { this.run('UPDATE reminders SET fired = ? WHERE id = ?', [Date.now(), id]); }
+  deleteReminder(id: number) { this.run('DELETE FROM reminders WHERE id = ? AND fired = 0', [id]); }
+  clearReminders() { this.run('DELETE FROM reminders WHERE fired = 0'); }
+
+  // ---------- 메모 ----------
+  addMemo(text: string): MemoRow {
+    text = text.trim().slice(0, 500);
+    if (!text) throw new Error('메모 내용이 없습니다');
+    this.run('INSERT INTO memos(text, created) VALUES (?,?)', [text, Date.now()]);
+    const id = this.get<{ id: number }>('SELECT last_insert_rowid() AS id')!.id;
+    return { id, text, created: Date.now() };
+  }
+  listMemos(): MemoRow[] { return this.all<MemoRow>('SELECT * FROM memos ORDER BY id'); }
+  deleteMemo(id: number) { this.run('DELETE FROM memos WHERE id = ?', [id]); }
+  clearMemos() { this.run('DELETE FROM memos'); }
 }

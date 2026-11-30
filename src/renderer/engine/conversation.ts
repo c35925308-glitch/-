@@ -5,6 +5,7 @@ import { Endpointer, trimTrailingSilence, type VadEvent } from '../../shared/vad
 import { encodeWav } from '../../shared/wav';
 import { detectRepeatMisrecognition, isSelfEcho, parseYesNo, splitSentences } from '../../shared/korean';
 import { parseCommand, type ParsedCommand } from '../../shared/commands';
+import { ALLOWED_APPS, josa, answerTimeIntent, formatDurationKo, formatTimeKo, parseAssistantIntent, type AssistantIntent } from '../../shared/assistant';
 import { DEFAULT_SETTINGS, sensitivityRatio, type AllSettings } from '../../shared/settings';
 
 export type JarvisState = 'off' | 'standby' | 'waking' | 'listening' | 'thinking' | 'speaking' | 'stopped';
@@ -33,6 +34,8 @@ export class JarvisEngine {
   private lastUserText = '';
   /** 직전에 알아들은 말 (같은 말을 다시 하면 처음에 잘못 들었다고 판단) */
   private lastHeard: { text: string; ts: number } | null = null;
+  /** "메모장을 열까요?"처럼 실행 전에 확인이 필요한 일 */
+  private pendingAction: { run: () => Promise<void>; ts: number } | null = null;
   /** "혹시 ○○라고 하셨나요?" 확인 대기 */
   private pendingConfirm: { text: string; pairs: Array<{ heard: string; intended: string }>; ts: number } | null = null;
   private chatAbort: AbortController | null = null;
@@ -267,6 +270,14 @@ export class JarvisEngine {
       this.startIdle();
       return;
     }
+    // "메모장을 열까요?" 같은 확인에 대한 대답 (30초 안)
+    const pa = this.pendingAction;
+    this.pendingAction = null;
+    if (pa && Date.now() - pa.ts < 30000) {
+      const yn = parseYesNo(text);
+      if (yn === true) { try { await pa.run(); } catch (e) { this.reportError(e); await this.reply('죄송합니다. 처리하지 못했습니다.'); } return; }
+      if (yn === false) return this.reply('알겠습니다. 취소했습니다.');
+    }
     // "혹시 ○○라고 하셨나요?"에 대한 대답 (30초 안)
     const pc = this.pendingConfirm;
     this.pendingConfirm = null;
@@ -294,6 +305,12 @@ export class JarvisEngine {
     }
     const cmd = parseCommand(text);
     if (cmd) return this.runCommand(cmd, text);
+    // 날짜/시간, 알람/타이머, 메모, 프로그램 열기는 AI 없이 바로 처리
+    const intent = parseAssistantIntent(text);
+    if (intent) {
+      this.lastHeard = { text, ts: Date.now() };
+      return this.runAssistant(intent).catch((e) => { this.reportError(e); return this.reply(e instanceof Error ? e.message : '처리하지 못했습니다.'); });
+    }
     // 거의 같은 말을 곧바로 다시 했다면 처음 말을 잘못 알아들은 것 → 확인 질문
     const prev = this.lastHeard;
     this.lastHeard = { text, ts: Date.now() };
@@ -384,6 +401,81 @@ export class JarvisEngine {
           return say(`알겠습니다. 앞으로 ${cmd.heard}라고 들리면 ${cmd.intended}로 이해하겠습니다.`);
         } catch (e) { this.reportError(e); return say('발음 사전에 저장하지 못했습니다.'); }
     }
+  }
+
+  /** 말하고 나서 다시 듣기 상태로 */
+  private async reply(text: string) {
+    await this.speak(text);
+    if (this.state !== 'standby' && this.state !== 'off' && this.state !== 'stopped') { this.setState('listening'); this.startIdle(); }
+  }
+
+  /** 실행 전에 "응/아니"로 확인받기 */
+  private async confirmThen(question: string, run: () => Promise<void>) {
+    this.pendingAction = { run, ts: Date.now() };
+    await this.reply(question);
+  }
+
+  private async runAssistant(i: AssistantIntent) {
+    this.emit('assistant', i);
+    const timeAnswer = answerTimeIntent(i);
+    if (timeAnswer) return this.reply(timeAnswer);
+    switch (i.kind) {
+      case 'timer': {
+        await this.api.addReminder({ kind: 'timer', label: i.label, ms: i.ms });
+        return this.reply(`${formatDurationKo(i.ms)} 뒤에 ${i.label === '타이머' ? '알려드리겠습니다.' : `"${i.label}" 알림을 드리겠습니다.`}`);
+      }
+      case 'alarm': {
+        await this.api.addReminder({ kind: 'alarm', label: i.label, due: i.at });
+        const days = Math.round((new Date(i.at).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86400000);
+        const dayWord = days === 0 ? '오늘' : days === 1 ? '내일' : days === 2 ? '모레' : `${new Date(i.at).getMonth() + 1}월 ${new Date(i.at).getDate()}일`;
+        return this.reply(`${dayWord} ${formatTimeKo(new Date(i.at))}에 "${i.label}" 알림을 맞췄습니다.`);
+      }
+      case 'memo_add':
+        await this.api.addMemo(i.text);
+        return this.reply(`메모했습니다. ${i.text}`);
+      case 'memo_read': {
+        const memos = await this.api.memos();
+        if (!memos.length) return this.reply('저장된 메모가 없습니다.');
+        const list = memos.slice(-10).map((m: any, k: number) => `${k + 1}번, ${m.text}.`).join(' ');
+        return this.reply(`메모가 ${memos.length}개 있습니다. ${list}`);
+      }
+      case 'memo_clear': {
+        const memos = await this.api.memos();
+        if (!memos.length) return this.reply('지울 메모가 없습니다.');
+        return this.confirmThen(`메모 ${memos.length}개를 모두 지울까요?`, async () => { await this.api.clearMemos(); await this.reply('메모를 모두 지웠습니다.'); });
+      }
+      case 'reminder_list': {
+        const rs = await this.api.reminders();
+        if (!rs.length) return this.reply('예약된 알림이 없습니다.');
+        const list = rs.slice(0, 8).map((r: any) => `${formatTimeKo(new Date(r.due))} ${r.label}.`).join(' ');
+        return this.reply(`알림이 ${rs.length}개 있습니다. ${list}`);
+      }
+      case 'reminder_clear': {
+        const rs = await this.api.reminders();
+        if (!rs.length) return this.reply('취소할 알림이 없습니다.');
+        return this.confirmThen(`알림 ${rs.length}개를 모두 취소할까요?`, async () => { await this.api.clearReminders(); await this.reply('알림을 모두 취소했습니다.'); });
+      }
+      case 'open_app': {
+        const app = ALLOWED_APPS.find((a) => a.id === i.app)!;
+        if (!window.jarvisDesktop) return this.reply('프로그램 열기는 PC에서 말씀해 주세요.');
+        return this.confirmThen(`${josa(app.label, '을', '를')} 열까요?`, async () => { await this.api.openApp(app.id); await this.reply(`${josa(app.label, '을', '를')} 열었습니다.`); });
+      }
+    }
+  }
+
+  /** 알람/타이머 알림: 알림음 → 홀로그램 등장 → 음성 → 원래 상태로 */
+  async announce(r: { label: string; kind: string; due: number }, missed = false) {
+    this.emit('reminder', { reminder: r, missed });
+    if (this.state === 'stopped') return; // 긴급 정지 중에는 소리를 내지 않음 (화면 표시만)
+    const prev = this.state;
+    this.generation++;
+    this.cancelThinking();
+    this.interruptSpeech();
+    this.emit('wake');
+    await this.audio.chime().catch(() => {});
+    await this.speak(`${missed ? '놓친 알림입니다.' : '알림입니다.'} ${r.label}${r.kind === 'alarm' ? `, ${formatTimeKo(new Date(r.due))}` : ''}`);
+    if (prev === 'standby' || prev === 'off') this.standby(false);
+    else { this.setState('listening'); this.startIdle(); }
   }
 
   private async saveVoice(patch: Partial<AllSettings['voice']>) {

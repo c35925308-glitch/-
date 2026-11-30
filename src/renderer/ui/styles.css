@@ -51,7 +51,7 @@ button.small { min-height: 48px; padding: 6px 14px; border-radius: 12px; font-si
 .row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin: 12px 0; }
 .row label { min-width: 200px; font-weight: 700; }
 input[type=range] { flex: 1; min-width: 180px; height: 36px; accent-color: var(--c); }
-input[type=text], input:not([type]), select, textarea { font-size: 20px; padding: 10px 12px; border-radius: 12px; background: #04121f; color: var(--text); border: 1px solid rgba(56,189,248,.5); font-family: inherit; min-height: 50px; }
+input[type=text], input[type=time], input:not([type]), select, textarea { font-size: 20px; padding: 10px 12px; border-radius: 12px; background: #04121f; color: var(--text); border: 1px solid rgba(56,189,248,.5); font-family: inherit; min-height: 50px; }
 input[type=color] { width: 72px; height: 52px; border: none; background: none; }
 .value { min-width: 80px; text-align: right; font-variant-numeric: tabular-nums; color: var(--c); font-weight: 700; }
 .seg { display: inline-flex; border-radius: 14px; overflow: hidden; border: 2px solid rgba(56,189,248,.5); }

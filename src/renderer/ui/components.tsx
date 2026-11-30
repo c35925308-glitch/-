@@ -369,3 +369,73 @@ export function ModelPanel({ api, toast }: { api: JarvisApi; toast: (m: string) 
     </div>
   );
 }
+
+/** 알람·타이머·메모·허용된 프로그램 (PC 제어판과 iPhone 공용) */
+export function AssistantCard({ api, reminders, memos, toast, desktop }: { api: JarvisApi; reminders: any[]; memos: any[]; toast: (m: string) => void; desktop: boolean }) {
+  const [memo, setMemo] = useState('');
+  const [label, setLabel] = useState('');
+  const [time, setTime] = useState('07:00');
+  const [, tick] = useState(0);
+  useEffect(() => { const t = setInterval(() => tick((x) => x + 1), 1000); return () => clearInterval(t); }, []);
+  const err = (e: any) => toast(e.message);
+  const fmt = (ms: number) => { const s = Math.max(0, Math.round(ms / 1000)); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60; return h ? `${h}시간 ${m}분` : m ? `${m}분 ${x}초` : `${x}초`; };
+  const addAlarm = () => {
+    const [h, m] = time.split(':').map(Number);
+    const d = new Date(); d.setHours(h, m, 0, 0);
+    if (d.getTime() <= Date.now()) d.setDate(d.getDate() + 1);
+    api.addReminder({ kind: 'alarm', label: label || '알람', due: d.getTime() }).then(() => { toast(`${d.getMonth() + 1}/${d.getDate()} ${time} 알람을 맞췄습니다`); setLabel(''); }, err);
+  };
+  return (
+    <>
+      <h3>⏰ 알람 · 타이머</h3>
+      <div className="row">
+        <input aria-label="알림 이름" placeholder="알림 이름 (선택)" value={label} onChange={(e) => setLabel(e.target.value)} style={{ flex: 1, minWidth: 160 }} />
+        {[1, 5, 10, 30].map((min) => (
+          <button key={min} className="small" onClick={() => api.addReminder({ kind: 'timer', label: label || `${min}분 타이머`, ms: min * 60000 }).then(() => { toast(`${min}분 타이머 시작`); setLabel(''); }, err)}>{min}분</button>
+        ))}
+      </div>
+      <div className="row">
+        <input type="time" aria-label="알람 시각" value={time} onChange={(e) => setTime(e.target.value)} style={{ minHeight: 50, fontSize: 20 }} />
+        <button className="small" onClick={addAlarm}>알람 추가</button>
+        {reminders.length > 0 && <button className="small" onClick={() => confirm('알림을 모두 취소할까요?') && api.clearReminders().catch(err)}>모두 취소</button>}
+      </div>
+      <table><tbody>
+        {reminders.map((r) => (
+          <tr key={r.id}>
+            <td>{r.kind === 'timer' ? '⏱' : '⏰'} {r.label}</td>
+            <td>{new Date(r.due).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</td>
+            <td className="value">{fmt(r.due - Date.now())} 남음</td>
+            <td><button className="small" onClick={() => api.deleteReminder(r.id).catch(err)}>취소</button></td>
+          </tr>
+        ))}
+        {!reminders.length && <tr><td className="subtitle">예약된 알림이 없습니다. "10분 뒤에 알려줘", "내일 아침 7시에 깨워줘"라고 말해 보세요.</td></tr>}
+      </tbody></table>
+
+      <h3 style={{ marginTop: 16 }}>📝 메모</h3>
+      <form className="row" onSubmit={(e) => { e.preventDefault(); if (memo.trim()) api.addMemo(memo.trim()).then(() => setMemo(''), err); }}>
+        <input aria-label="메모 내용" placeholder='메모 내용 (음성: "우유 사기 메모해줘")' value={memo} onChange={(e) => setMemo(e.target.value)} style={{ flex: 1 }} />
+        <button className="small" type="submit">저장</button>
+        {memos.length > 0 && <button className="small" type="button" onClick={() => confirm('메모를 모두 지울까요?') && api.clearMemos().catch(err)}>모두 지우기</button>}
+      </form>
+      <table><tbody>
+        {memos.map((m) => (
+          <tr key={m.id}><td>{m.text}</td><td className="subtitle">{new Date(m.created).toLocaleDateString('ko-KR')}</td>
+            <td><button className="small" onClick={() => api.deleteMemo(m.id).catch(err)}>삭제</button></td></tr>
+        ))}
+        {!memos.length && <tr><td className="subtitle">메모가 없습니다.</td></tr>}
+      </tbody></table>
+
+      {desktop && (
+        <>
+          <h3 style={{ marginTop: 16 }}>💻 프로그램 열기 (허용된 프로그램만)</h3>
+          <div className="row">
+            {[['notepad', '메모장'], ['calc', '계산기'], ['paint', '그림판'], ['explorer', '파일 탐색기'], ['snip', '캡처 도구'], ['settings', 'Windows 설정']].map(([id, name]) => (
+              <button key={id} className="small" onClick={() => api.openApp(id).then(() => toast(name + ' 열기'), err)}>{name}</button>
+            ))}
+          </div>
+          <p className="subtitle">음성: "메모장 열어줘" → 자비스가 "메모장을 열까요?"라고 확인한 뒤 엽니다. 목록에 없는 프로그램이나 명령은 실행하지 않습니다.</p>
+        </>
+      )}
+    </>
+  );
+}

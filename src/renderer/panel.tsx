@@ -9,7 +9,7 @@ import { DEFAULT_SETTINGS, type AllSettings } from '../shared/settings';
 import type { DictEntry } from '../shared/korean';
 import {
   useToast, Modal, VoiceControls, ThemeControls, DictionaryDialog, RecognitionTestDialog, EnrollDialog,
-  PronunciationTuneDialog, HistoryView, TextAsk, Slider, Toggle, Seg, ModelPanel,
+  PronunciationTuneDialog, HistoryView, TextAsk, Slider, Toggle, Seg, ModelPanel, AssistantCard,
 } from './ui/components';
 
 const desk = window.jarvisDesktop;
@@ -38,6 +38,8 @@ function App() {
   const [displays, setDisplays] = useState<any[]>([]);
   const [autoLaunch, setAutoLaunch] = useState<boolean | null>(null);
   const [onlineDevices, setOnlineDevices] = useState<string[]>([]);
+  const [reminders, setReminders] = useState<any[]>([]);
+  const [memos, setMemos] = useState<any[]>([]);
   const toast = useToast();
   const logoRef = React.useRef<HTMLDivElement>(null);
   const logo = React.useRef<ReturnType<typeof mountLogo>>();
@@ -45,6 +47,10 @@ function App() {
   useEffect(() => {
     logo.current = mountLogo(logoRef.current!, s.theme);
     const conn = api.connect((m) => {
+      if (m.type === 'hello') { setReminders(m.reminders ?? []); setMemos(m.memos ?? []); }
+      if (m.type === 'reminders') setReminders(m.reminders);
+      if (m.type === 'memos') setMemos(m.memos);
+      if (m.type === 'reminder') toast.show((m.missed ? '놓친 알림: ' : '⏰ 알림: ') + m.reminder.label);
       if (m.type === 'hello') { setS(m.settings); setDict(m.dictionary); setHistory(m.history); setDevices(m.devices); engine.applySettings(m.settings); }
       if (m.type === 'settings' || m.type === 'sync') { setS(m.settings); engine.applySettings(m.settings); if (m.dictionary) setDict(m.dictionary); }
       if (m.type === 'dictionary') setDict(m.dictionary);
@@ -133,6 +139,11 @@ function App() {
           <button className="big danger wide" onClick={() => { api.emergencyStop().catch(() => {}); desk?.send('emergency-stop'); engine.emergencyStop(); toast.show('긴급 정지: 마이크와 음성 출력을 멈췄습니다'); }}>⛔ 긴급 정지</button>
         </div>
         <TextAsk onAsk={(t) => cmd('ask', { text: t })} />
+      </div>
+
+      <div className="card">
+        <h2>알람 · 메모 · 프로그램</h2>
+        <AssistantCard api={api} reminders={reminders} memos={memos} toast={toast.show} desktop={!!desk} />
       </div>
 
       <div className="card">

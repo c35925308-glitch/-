@@ -1,5 +1,5 @@
 // ASTRA JARVIS AI - Electron 메인 프로세스
-import { app, BrowserWindow, Tray, Menu, ipcMain, screen, shell, dialog, globalShortcut, session, nativeImage, type Display } from 'electron';
+import { app, BrowserWindow, Tray, Menu, ipcMain, screen, shell, dialog, globalShortcut, session, nativeImage, Notification, type Display } from 'electron';
 import { join } from 'node:path';
 import { existsSync, mkdirSync, copyFileSync, readdirSync } from 'node:fs';
 import { createJarvisServer, type JarvisServer } from '../server/server';
@@ -287,6 +287,10 @@ async function main() {
   srv.bus.on('command', ({ cmd }: { cmd: string }) => {
     if (cmd === 'hologram-show') setMode('hologram');
     if (cmd === 'hologram-hide') setMode('hidden');
+  });
+  // 알람/타이머: 음성과 함께 Windows 알림도 표시 (소리를 꺼 두었을 때도 보이도록)
+  srv.bus.on('reminder', ({ reminder, missed }: any) => {
+    if (Notification.isSupported()) new Notification({ title: missed ? '자비스 - 놓친 알림' : '자비스 알림', body: reminder.label, icon: join(ASSETS, 'JARVIS_ICON_192.png') }).show();
   });
   srv.bus.on('paired', ({ name }: { name: string }) => log('iPhone 연결:', name));
 
