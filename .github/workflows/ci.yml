@@ -90,17 +90,8 @@ jobs:
       - name: 테스트 (Windows 경로·서버·SQLite)
         run: npm test
       - name: PowerShell 스크립트 문법 검사 (Windows PowerShell 5.1)
-        shell: powershell
-        run: |
-          $bad = 0
-          foreach ($f in Get-ChildItem scripts\windows\*.ps1) {
-            $t = $null; $e = $null
-            [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$t, [ref]$e)
-            if ($e.Count) { $bad++; Write-Host "실패 $($f.Name)"; $e | ForEach-Object { "  줄 $($_.Extent.StartLineNumber): $($_.Message)" } } else { Write-Host "통과 $($f.Name)" }
-            $bytes = [IO.File]::ReadAllBytes($f.FullName)
-            if (-not ($bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)) { $bad++; Write-Host "  UTF-8 BOM 없음 (한국어 깨짐): $($f.Name)" }
-          }
-          exit $bad
+        # 인라인 스크립트는 BOM 없이 저장되어 5.1에서 한국어가 깨지므로, BOM으로 저장된 검사 파일을 실행한다
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\check-scripts.ps1
       - name: ASTRA_JARVIS.exe 빌드
         run: npm run dist:win
       - name: ASTRA_JARVIS.exe 실제 실행 시험
