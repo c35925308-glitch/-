@@ -70,6 +70,7 @@ jobs:
           JARVIS_FAKE_MIC: '1'
           JARVIS_SMOKE_WAKE: '1'
           JARVIS_SMOKE_OUT: smoke.txt
+          JARVIS_SMOKE_DELAY: '10000'
           WHISPER_SERVER_BIN: /home/runner/whisper/build/bin/whisper-server
           WHISPER_MODEL: /home/runner/whisper/models/${{ env.WHISPER_TEST_MODEL }}
 
@@ -99,6 +100,7 @@ jobs:
         run: |
           $env:JARVIS_FAKE_MIC = '1'
           $env:JARVIS_SMOKE_WAKE = '1'
+          $env:JARVIS_SMOKE_DELAY = '10000'
           $env:JARVIS_SMOKE_OUT = "$PWD\smoke.txt"
           Remove-Item smoke.txt -ErrorAction SilentlyContinue
           $p = Start-Process -FilePath release\win-unpacked\ASTRA_JARVIS.exe -ArgumentList '--smoke-test' -PassThru

@@ -34,6 +34,7 @@ jobs:
         run: |
           $env:JARVIS_FAKE_MIC = '1'
           $env:JARVIS_SMOKE_WAKE = '1'
+          $env:JARVIS_SMOKE_DELAY = '10000'
           $env:JARVIS_SMOKE_OUT = "$PWD\smoke.txt"
           $p = Start-Process -FilePath release\win-unpacked\ASTRA_JARVIS.exe -ArgumentList '--smoke-test' -PassThru
           if (-not $p.WaitForExit(120000)) { Stop-Process -Id $p.Id -Force }
