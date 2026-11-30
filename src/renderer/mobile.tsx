@@ -117,9 +117,9 @@ function Main({ token, onRevoked }: { token: string; onRevoked: () => void }) {
     try { const n = await api.saveSettings({ [section]: patch } as any); setS(n); engine.applySettings(n); holo.current?.setTheme(n.theme); } catch (e: any) { toast.show(e.message); }
   };
 
-  if (server === 'down') {
-    return (
-      <div className="app">
+  // 연결 끊김 안내는 화면 위에 덮어서 표시한다 (아래 화면을 지우면 홀로그램 캔버스가 사라져 재연결 후 빈 화면이 됨)
+  const downNotice = server === 'down' && (
+      <div className="app" style={{ position: 'fixed', inset: 0, zIndex: 40, overflow: 'auto', maxWidth: 'none', background: 'var(--bg)' }}>
         <div className="title" style={{ textAlign: 'center', margin: '30px 0' }}>J.A.R.V.I.S</div>
         <div className="error" role="alert">
           <h2 style={{ color: '#fecaca' }}>PC 자비스 서버에 연결할 수 없습니다</h2>
@@ -132,12 +132,12 @@ function Main({ token, onRevoked }: { token: string; onRevoked: () => void }) {
         </div>
         <button className="big" style={{ width: '100%' }} onClick={() => location.reload()}>다시 연결</button>
       </div>
-    );
-  }
+  );
 
   const busy = state === 'listening' || state === 'speaking' || state === 'thinking' || state === 'waking';
   return (
     <div className="app" style={{ paddingTop: 'max(12px, env(safe-area-inset-top))' }}>
+      {downNotice}
       <div style={{ position: 'relative', height: '46vh', minHeight: 300 }}>
         <canvas ref={canvas} style={{ width: '100%', height: '100%', display: 'block' }} aria-hidden="true" />
         <div style={{ position: 'absolute', top: 6, left: 0, right: 0, textAlign: 'center', letterSpacing: '.2em', color: 'var(--c)', fontWeight: 700 }}>

@@ -84,7 +84,8 @@ describe.skipIf(!ready || !hasEspeak)('E2E: iPhone 화면에서 실제 음성 �
       // 4) 질문 인식 → AI → 답변 음성
       await page.getByText('오늘은 맑고 포근합니다.').first().waitFor({ timeout: 60000 });
       expect(chats.length).toBeGreaterThan(0);
-      expect(chats[0]).toMatch(/안녕/);
+      expect(chats.some((c) => /안녕/.test(c))).toBe(true);
+      expect(chats.every((c) => c.replace(/[\s,.!?]/g, '') !== '자비스')).toBe(true); // 이름만 부른 것은 AI로 보내지 않음
       const hist = srv.db.recentHistory(10);
       expect(hist.map((h) => h.role)).toEqual(['user', 'assistant']);
       expect(hist[0].source).toBe('iphone:내 iPhone');

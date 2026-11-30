@@ -143,7 +143,7 @@ export class JarvisEngine {
         if (r.text && r.complete) {
           this.ep.reset();
           this.emit('user-speaking', false);
-          this.handleUtterance(r.text, r.raw);
+          this.handleUtterance(r.text, r.raw, r.wake);
         } else {
           this.emit('waiting', { seconds: this.settings.voice.pauseSeconds, text: r.text });
         }
@@ -184,7 +184,7 @@ export class JarvisEngine {
       if (gen !== this.generation) return;
       this.emit('transcript', { ...r, final: true });
       if (!r.text) { this.setState('listening'); this.startIdle(); return; }
-      await this.handleUtterance(r.text, r.raw);
+      await this.handleUtterance(r.text, r.raw, r.wake);
     } catch (err) {
       this.reportError(err);
       if (gen === this.generation && this.state === 'thinking') { this.setState('listening'); this.startIdle(); }
@@ -243,7 +243,19 @@ export class JarvisEngine {
   private clearIdle() { if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; } }
 
   // ---------------- 발화 처리 ----------------
-  async handleUtterance(text: string, raw = text) {
+  async handleUtterance(text: string, raw = text, wake?: { found: boolean; rest: string }) {
+    // 대화 중에 다시 "자비스"라고 부른 경우: 이름만 불렀으면 짧게 대답, 뒤에 말이 있으면 그 말만 처리
+    if (wake?.found && this.state !== 'standby') {
+      const rest = wake.rest.trim();
+      if (rest.replace(/\s/g, '').length < 2) {
+        this.emit('wake');
+        await this.speak('네, 듣고 있습니다.');
+        this.setState('listening');
+        this.startIdle();
+        return;
+      }
+      text = rest;
+    }
     // 자비스 자신의 목소리가 다시 들어온 경우 무시
     if (isSelfEcho(text, this.recentSpeech)) {
       this.emit('ignored', { text, reason: '자비스 자신의 음성' });
