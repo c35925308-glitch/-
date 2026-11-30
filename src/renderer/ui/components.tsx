@@ -439,3 +439,57 @@ export function AssistantCard({ api, reminders, memos, toast, desktop }: { api: 
     </>
   );
 }
+
+/** 자비스의 기억: 보기·추가·수정·삭제, 오래된 대화 요약 (PC·iPhone 공용) */
+export function MemoryCard({ api, memories, toast, allowSummary }: { api: JarvisApi; memories: any[]; toast: (m: string) => void; allowSummary: boolean }) {
+  const [text, setText] = useState('');
+  const [editing, setEditing] = useState<{ id: number; text: string } | null>(null);
+  const [summary, setSummary] = useState<{ summary: string; count: number } | null>(null);
+  const [del, setDel] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const err = (e: any) => toast(e.message);
+  useEffect(() => { if (allowSummary) api.historySummary().then(setSummary).catch(() => {}); }, [api, allowSummary]);
+  return (
+    <>
+      <p className="subtitle">자비스가 기억하는 내용은 이 PC에만 저장되고 AI 답변에 반영됩니다. 대화 중 자기 이야기를 하시면 "기억해 둘까요?"라고 묻고, "응"이라고 하실 때만 저장합니다.</p>
+      <form className="row" onSubmit={(e) => { e.preventDefault(); if (text.trim()) api.addMemory(text.trim()).then(() => setText(''), err); }}>
+        <input aria-label="기억할 내용" placeholder='예: 내 이름은 동준이야 (음성: "…기억해")' value={text} onChange={(e) => setText(e.target.value)} style={{ flex: 1 }} />
+        <button className="small" type="submit">기억하기</button>
+      </form>
+      <table><tbody>
+        {memories.map((m) => (
+          <tr key={m.id}>
+            <td style={{ width: '70%' }}>
+              {editing?.id === m.id
+                ? <input aria-label="기억 수정" value={editing!.text} onChange={(e) => setEditing({ id: m.id, text: e.target.value })} style={{ width: '100%' }} />
+                : <>{m.importance >= 2 ? '⭐ ' : ''}{m.text}</>}
+            </td>
+            <td style={{ whiteSpace: 'nowrap' }}>
+              {editing?.id === m.id
+                ? <button className="small" onClick={() => api.updateMemory(m.id, editing!.text).then(() => setEditing(null), err)}>저장</button>
+                : <button className="small" onClick={() => setEditing({ id: m.id, text: m.text })}>수정</button>}
+              {' '}<button className="small" onClick={() => api.deleteMemory(m.id).catch(err)}>삭제</button>
+            </td>
+          </tr>
+        ))}
+        {!memories.length && <tr><td className="subtitle">아직 기억하는 내용이 없습니다.</td></tr>}
+      </tbody></table>
+      {memories.length > 0 && <div className="row"><button className="small" onClick={() => confirm('기억을 모두 지울까요?') && api.clearMemories().catch(err)}>기억 모두 지우기</button></div>}
+      {allowSummary && (
+        <>
+          <h3 style={{ marginTop: 16 }}>오래된 대화 요약</h3>
+          <p className="subtitle">대화 기록 {summary?.count ?? 0}개. 최근 40개를 뺀 오래된 대화를 AI가 요약해 두면, 자비스가 예전 대화 내용을 기억합니다.</p>
+          {summary?.summary && <div className="card" style={{ whiteSpace: 'pre-wrap' }}>{summary.summary}</div>}
+          <div className="row">
+            <label style={{ minWidth: 0 }}><input type="checkbox" checked={del} onChange={(e) => setDel(e.target.checked)} style={{ width: 26, height: 26 }} /> 요약한 원래 대화는 지우기</label>
+            <button className="small" disabled={busy} onClick={async () => {
+              if (del && !confirm('요약한 오래된 대화 기록을 지웁니다. 계속할까요?')) return;
+              setBusy(true);
+              try { const r = await api.summarizeHistory(del); toast(`대화 ${r.summarized}개를 요약했습니다${r.deleted ? ` (원문 ${r.deleted}개 삭제)` : ''}`); setSummary(await api.historySummary()); } catch (e: any) { toast(e.message); } finally { setBusy(false); }
+            }}>{busy ? '요약 중…' : '지금 요약하기'}</button>
+          </div>
+        </>
+      )}
+    </>
+  );
+}

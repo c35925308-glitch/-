@@ -9,7 +9,7 @@ import { DEFAULT_SETTINGS, type AllSettings } from '../shared/settings';
 import type { DictEntry } from '../shared/korean';
 import {
   useToast, Modal, VoiceControls, ThemeControls, DictionaryDialog, RecognitionTestDialog, EnrollDialog,
-  PronunciationTuneDialog, HistoryView, TextAsk, Slider, Toggle, Seg, ModelPanel, AssistantCard,
+  PronunciationTuneDialog, HistoryView, TextAsk, Slider, Toggle, Seg, ModelPanel, AssistantCard, MemoryCard,
 } from './ui/components';
 
 const desk = window.jarvisDesktop;
@@ -40,6 +40,7 @@ function App() {
   const [onlineDevices, setOnlineDevices] = useState<string[]>([]);
   const [reminders, setReminders] = useState<any[]>([]);
   const [memos, setMemos] = useState<any[]>([]);
+  const [memories, setMemories] = useState<any[]>([]);
   const toast = useToast();
   const logoRef = React.useRef<HTMLDivElement>(null);
   const logo = React.useRef<ReturnType<typeof mountLogo>>();
@@ -47,7 +48,9 @@ function App() {
   useEffect(() => {
     logo.current = mountLogo(logoRef.current!, s.theme);
     const conn = api.connect((m) => {
-      if (m.type === 'hello') { setReminders(m.reminders ?? []); setMemos(m.memos ?? []); }
+      if (m.type === 'hello') { setReminders(m.reminders ?? []); setMemos(m.memos ?? []); setMemories(m.memories ?? []); }
+      if (m.type === 'memories') setMemories(m.memories);
+      if (m.type === 'sync' && m.history) setHistory(m.history);
       if (m.type === 'reminders') setReminders(m.reminders);
       if (m.type === 'memos') setMemos(m.memos);
       if (m.type === 'reminder') toast.show((m.missed ? '놓친 알림: ' : '⏰ 알림: ') + m.reminder.label);
@@ -139,6 +142,11 @@ function App() {
           <button className="big danger wide" onClick={() => { api.emergencyStop().catch(() => {}); desk?.send('emergency-stop'); engine.emergencyStop(); toast.show('긴급 정지: 마이크와 음성 출력을 멈췄습니다'); }}>⛔ 긴급 정지</button>
         </div>
         <TextAsk onAsk={(t) => cmd('ask', { text: t })} />
+      </div>
+
+      <div className="card">
+        <h2>자비스의 기억 ({memories.length})</h2>
+        <MemoryCard api={api} memories={memories} toast={toast.show} allowSummary={true} />
       </div>
 
       <div className="card">

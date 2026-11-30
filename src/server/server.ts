@@ -19,6 +19,7 @@ import { decodeWav, encodeWav, normalizePeak, resample, rms } from '../shared/wa
 import { detectWakeWord, isSentenceComplete, postProcessTranscript, suggestCorrections } from '../shared/korean';
 import { WHISPER_MODELS, recommendModel } from '../shared/models';
 import { ALLOWED_APPS } from '../shared/assistant';
+import { memoryPrompt } from '../shared/memory';
 import { spawn } from 'node:child_process';
 import { cpus, totalmem } from 'node:os';
 import { DEFAULT_SETTINGS, type SettingsSection } from '../shared/settings';
@@ -233,6 +234,46 @@ export async function createJarvisServer(opts: ServerOptions) {
     const remm = p.match(/^\/api\/reminders\/(\d+)$/);
     if (remm && method === 'DELETE') { db.deleteReminder(Number(remm[1])); broadcast({ type: 'reminders', reminders: db.pendingReminders() }); return send(res, 200, { ok: true }); }
 
+    // ----- 개인 기억 (PC SQLite에만 저장, 사용자가 보고 지울 수 있음) -----
+    if (p === '/api/memories' && method === 'GET') return send(res, 200, db.listMemories());
+    if (p === '/api/memories' && method === 'POST') {
+      const b = await readJson(req);
+      try { const m = db.addMemory(String(b.text ?? ''), b.importance === 1 ? 1 : 2); broadcast({ type: 'memories', memories: db.listMemories() }); return send(res, 200, m); } catch (e: any) { return send(res, 400, { error: e.message }); }
+    }
+    if (p === '/api/memories' && method === 'DELETE') { db.clearMemories(); broadcast({ type: 'memories', memories: [] }); return send(res, 200, { ok: true }); }
+    const memIdm = p.match(/^\/api\/memories\/(\d+)$/);
+    if (memIdm && method === 'PUT') {
+      try { db.updateMemory(Number(memIdm[1]), String((await readJson(req)).text ?? '')); } catch (e: any) { return send(res, 400, { error: e.message }); }
+      broadcast({ type: 'memories', memories: db.listMemories() });
+      return send(res, 200, { ok: true });
+    }
+    if (memIdm && method === 'DELETE') { db.deleteMemory(Number(memIdm[1])); broadcast({ type: 'memories', memories: db.listMemories() }); return send(res, 200, { ok: true }); }
+
+    // ----- 오래된 대화 기록 요약 (원문 삭제는 사용자 선택) -----
+    if (p === '/api/history/summary' && method === 'GET') return send(res, 200, { summary: db.getMeta('historySummary') ?? '', count: db.historyCount() });
+    if (p === '/api/history/summarize' && method === 'POST') {
+      const b = await readJson(req);
+      const keep = Math.max(10, Math.min(200, Number(b.keep ?? 40)));
+      const old = db.olderHistory(keep);
+      if (old.length < 6) return send(res, 400, { error: `요약할 오래된 기록이 적습니다 (최근 ${keep}개는 그대로 둡니다)` });
+      const s = db.getSettings();
+      const st = await ollamaStatus(s.ai);
+      if (!st.ok || !st.model) return send(res, 503, { error: st.detail });
+      const prev = db.getMeta('historySummary') ?? '';
+      const transcript = old.map((h) => (h.role === 'user' ? '사용자: ' : '자비스: ') + h.text).join('\n').slice(-12000);
+      const messages: ChatMessage[] = [
+        { role: 'system', content: '다음 대화 기록을 한국어로 10줄 이내로 요약하세요. 사용자에 대한 사실, 약속, 결정한 일을 빠짐없이 남기고, 인사말은 뺍니다. 목록 기호 없이 문장으로 씁니다.' },
+        { role: 'user', content: (prev ? '기존 요약:\n' + prev + '\n\n' : '') + '새 대화 기록:\n' + transcript },
+      ];
+      let summary = '';
+      try { summary = (await chatStream(s.ai, st.model, messages, () => {})).trim(); } catch (e: any) { return send(res, 500, { error: e.message }); }
+      if (!summary) return send(res, 500, { error: '요약을 만들지 못했습니다' });
+      db.setMeta('historySummary', summary.slice(0, 4000));
+      let deleted = 0;
+      if (b.deleteOriginal === true) { db.deleteHistoryUpTo(old[old.length - 1].id); deleted = old.length; broadcast({ type: 'history-cleared' }); broadcast({ type: 'sync', settings: db.getSettings(), history: db.recentHistory(50) }); }
+      return send(res, 200, { summary, summarized: old.length, deleted });
+    }
+
     // ----- 메모 -----
     if (p === '/api/memos' && method === 'GET') return send(res, 200, db.listMemos());
     if (p === '/api/memos' && method === 'POST') {
@@ -308,7 +349,13 @@ export async function createJarvisServer(opts: ServerOptions) {
         writeFileSync(join(dir, `${Date.now()}.wav`), wav);
       }
       let raw = '';
-      try { raw = await whisper.transcribe(wav, sttPrompt(), audio.samples.length / 16000); } catch (e: any) { return send(res, 503, { error: e.message }); }
+      // 화면이 닫히거나 연결이 끊기면 인식 차례가 와도 건너뛴다
+      const ac = new AbortController();
+      res.on('close', () => { if (!res.writableEnded) ac.abort(); });
+      try { raw = await whisper.transcribe(wav, sttPrompt(), audio.samples.length / 16000, ac.signal); } catch (e: any) {
+        if (ac.signal.aborted) { res.destroy(); return; }
+        return send(res, 503, { error: e.message });
+      }
       const dict = db.listDictionary();
       const { text, corrections } = postProcessTranscript(raw, { dictionary: dict, phrases: db.frequentPhrases(), correction: s.voice.pronunciationCorrection });
       for (const c of corrections) if (c.kind !== 'phrase') db.bumpDictionary(c.from);
@@ -343,7 +390,8 @@ export async function createJarvisServer(opts: ServerOptions) {
       if (!st.ok || !st.model) return send(res, 503, { error: st.detail });
       const source = who.kind === 'device' ? `iphone:${who.name}` : 'desktop';
       const history = db.recentHistory(s.ai.historyTurns * 2);
-      const messages: ChatMessage[] = [{ role: 'system', content: s.ai.systemPrompt + `\n현재 시각: ${new Date().toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' })}` }];
+      const memo = memoryPrompt(db.listMemories(), db.getMeta('historySummary'));
+      const messages: ChatMessage[] = [{ role: 'system', content: s.ai.systemPrompt + `\n현재 시각: ${new Date().toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' })}` + (memo ? '\n\n' + memo : '') }];
       for (const h of history) messages.push({ role: h.role, content: h.text });
       let userContent = text;
       if (b.mode === 'easier') userContent = `${text}\n(방금 답변을 초등학생도 이해할 수 있게 더 쉽고 짧게 다시 설명해 주세요.)`;
@@ -438,7 +486,7 @@ export async function createJarvisServer(opts: ServerOptions) {
       if (!who) { socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n'); return socket.destroy(); }
       wss.handleUpgrade(req, socket, head, (ws) => {
         clients.set(ws, who);
-        ws.send(JSON.stringify({ type: 'hello', version: VERSION, principal: who.kind, settings: db.getSettings(), dictionary: db.listDictionary(), history: db.recentHistory(50), profile: db.getProfile(), devices: db.listDevices(), reminders: db.pendingReminders(), memos: db.listMemos() }));
+        ws.send(JSON.stringify({ type: 'hello', version: VERSION, principal: who.kind, settings: db.getSettings(), dictionary: db.listDictionary(), history: db.recentHistory(50), profile: db.getProfile(), devices: db.listDevices(), reminders: db.pendingReminders(), memos: db.listMemos(), memories: db.listMemories() }));
         broadcast({ type: 'clients', count: clients.size, devices: [...clients.values()].filter((c) => c.kind === 'device').map((c: any) => c.name) });
         let alive = true;
         ws.on('pong', () => { alive = true; });

@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS voice_profile (key TEXT PRIMARY KEY, value TEXT NOT N
 CREATE TABLE IF NOT EXISTS recognition_log (id INTEGER PRIMARY KEY AUTOINCREMENT, raw TEXT NOT NULL, corrected TEXT NOT NULL, ts INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS reminders (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, label TEXT NOT NULL, due INTEGER NOT NULL, created INTEGER NOT NULL, fired INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL DEFAULT 'desktop');
+CREATE TABLE IF NOT EXISTS memories (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, importance INTEGER NOT NULL DEFAULT 1, created INTEGER NOT NULL, last_used INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS memos (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, created INTEGER NOT NULL);
 `;
 
@@ -178,6 +179,10 @@ export class JarvisDB {
     return this.all<HistoryRow>('SELECT id, role, text, ts, source FROM history ORDER BY id DESC LIMIT ?', [limit]).reverse();
   }
   clearHistory() { this.run('DELETE FROM history'); }
+  historyCount(): number { return this.get<{ n: number }>('SELECT COUNT(*) AS n FROM history')!.n; }
+  /** 최근 keep개를 뺀 오래된 기록 */
+  olderHistory(keep: number): HistoryRow[] { return this.all<HistoryRow>('SELECT id, role, text, ts, source FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY id DESC LIMIT ?) ORDER BY id', [keep]); }
+  deleteHistoryUpTo(id: number) { this.run('DELETE FROM history WHERE id <= ?', [id]); }
 
   // ---------- 기기 ----------
   addDevice(id: string, name: string, tokenHash: string) {
@@ -236,4 +241,25 @@ export class JarvisDB {
   listMemos(): MemoRow[] { return this.all<MemoRow>('SELECT * FROM memos ORDER BY id'); }
   deleteMemo(id: number) { this.run('DELETE FROM memos WHERE id = ?', [id]); }
   clearMemos() { this.run('DELETE FROM memos'); }
+
+  // ---------- 개인 기억 ----------
+  listMemories(): Array<{ id: number; text: string; importance: number; created: number; lastUsed: number }> {
+    return this.all<any>('SELECT id, text, importance, created, last_used FROM memories ORDER BY id').map((r) => ({ id: r.id, text: r.text, importance: r.importance, created: r.created, lastUsed: r.last_used }));
+  }
+  addMemory(text: string, importance = 2) {
+    text = text.trim().slice(0, 300);
+    if (text.length < 2) throw new Error('기억할 내용이 없습니다');
+    const dup = this.get<{ id: number }>('SELECT id FROM memories WHERE text = ?', [text]);
+    if (dup) { this.run('UPDATE memories SET last_used = ?, importance = MAX(importance, ?) WHERE id = ?', [Date.now(), importance, dup.id]); return this.listMemories().find((m) => m.id === dup.id)!; }
+    this.run('INSERT INTO memories(text, importance, created, last_used) VALUES (?,?,?,?)', [text, importance, Date.now(), Date.now()]);
+    const id = this.get<{ id: number }>('SELECT last_insert_rowid() AS id')!.id;
+    return this.listMemories().find((m) => m.id === id)!;
+  }
+  updateMemory(id: number, text: string) {
+    text = text.trim().slice(0, 300);
+    if (text.length < 2) throw new Error('기억할 내용이 없습니다');
+    this.run('UPDATE memories SET text = ?, last_used = ? WHERE id = ?', [text, Date.now(), id]);
+  }
+  deleteMemory(id: number) { this.run('DELETE FROM memories WHERE id = ?', [id]); }
+  clearMemories() { this.run('DELETE FROM memories'); }
 }

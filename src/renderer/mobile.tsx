@@ -7,7 +7,7 @@ import { JarvisEngine, STATE_LABEL, type JarvisState } from './engine/conversati
 import { Hologram } from './ui/hologram';
 import { DEFAULT_SETTINGS, type AllSettings } from '../shared/settings';
 import type { DictEntry } from '../shared/korean';
-import { useToast, Modal, VoiceControls, ThemeControls, DictionaryDialog, RecognitionTestDialog, EnrollDialog, PronunciationTuneDialog, HistoryView, TextAsk, AssistantCard } from './ui/components';
+import { useToast, Modal, VoiceControls, ThemeControls, DictionaryDialog, RecognitionTestDialog, EnrollDialog, PronunciationTuneDialog, HistoryView, TextAsk, AssistantCard, MemoryCard } from './ui/components';
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
 
@@ -54,7 +54,7 @@ function Main({ token, onRevoked }: { token: string; onRevoked: () => void }) {
   const [state, setState] = useState<JarvisState>('off');
   const [sub, setSub] = useState('');
   const [started, setStarted] = useState(false);
-  const [dialog, setDialog] = useState<null | 'settings' | 'dict' | 'test' | 'enroll' | 'tune' | 'disconnect' | 'assistant'>(null);
+  const [dialog, setDialog] = useState<null | 'settings' | 'dict' | 'test' | 'enroll' | 'tune' | 'disconnect' | 'assistant' | 'memory'>(null);
   const [voices, setVoices] = useState<any[]>([]);
   const [health, setHealth] = useState<any>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -64,6 +64,7 @@ function Main({ token, onRevoked }: { token: string; onRevoked: () => void }) {
   const [micOn, setMicOn] = useState(false);
   const [reminders, setReminders] = useState<any[]>([]);
   const [memos, setMemos] = useState<any[]>([]);
+  const [memories, setMemories] = useState<any[]>([]);
   const startedRef = useRef(false);
 
   useEffect(() => {
@@ -87,7 +88,8 @@ function Main({ token, onRevoked }: { token: string; onRevoked: () => void }) {
         if (m.dictionary) setDict(m.dictionary);
         if (m.history) setHistory(m.history);
       }
-      if (m.type === 'hello') { setReminders(m.reminders ?? []); setMemos(m.memos ?? []); }
+      if (m.type === 'hello') { setReminders(m.reminders ?? []); setMemos(m.memos ?? []); setMemories(m.memories ?? []); }
+      if (m.type === 'memories') setMemories(m.memories);
       if (m.type === 'reminders') setReminders(m.reminders);
       if (m.type === 'memos') setMemos(m.memos);
       if (m.type === 'reminder') {
@@ -179,6 +181,7 @@ function Main({ token, onRevoked }: { token: string; onRevoked: () => void }) {
       <div className="card" style={{ marginTop: 14 }}>
         <div className="grid">
           <button className="big" onClick={() => setDialog('assistant')}>⏰ 알람 · 메모 ({reminders.length + memos.length})</button>
+          <button className="big" onClick={() => setDialog('memory')}>🧠 자비스의 기억 ({memories.length})</button>
           <button className="big" onClick={() => setDialog('settings')}>⚙ 음성·디자인 설정</button>
           <button className="big" onClick={() => setDialog('enroll')}>🧑 내 목소리 등록</button>
           <button className="big" onClick={() => setDialog('test')}>🧪 음성 인식 테스트</button>
@@ -197,6 +200,7 @@ function Main({ token, onRevoked }: { token: string; onRevoked: () => void }) {
           <p className="subtitle">설정은 PC와 자동으로 동기화됩니다.</p>
         </Modal>
       )}
+      {dialog === 'memory' && <Modal title="자비스의 기억" onClose={() => setDialog(null)}><MemoryCard api={api} memories={memories} toast={toast.show} allowSummary={false} /></Modal>}
       {dialog === 'assistant' && <Modal title="알람 · 메모" onClose={() => setDialog(null)}><AssistantCard api={api} reminders={reminders} memos={memos} toast={toast.show} desktop={false} /></Modal>}
       {dialog === 'dict' && <DictionaryDialog api={api} dictionary={dict} onClose={() => setDialog(null)} toast={toast.show} />}
       {dialog === 'test' && <RecognitionTestDialog engine={engine} onClose={() => setDialog(null)} onFix={() => setDialog('tune')} />}

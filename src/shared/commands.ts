@@ -51,7 +51,10 @@ export function parseCommand(text: string): ParsedCommand | null {
   if (!t) return null;
 
   // "자빗스를 자비스로 기억해" / "A는 B라는 뜻이야"
-  const m = raw.match(/^["']?(.+?)["']?\s*(?:을|를|은|는)\s*["']?(.+?)["']?\s*(?:으로|로|라고|이라고|라는 뜻)\s*(?:기억해|기억해줘|알아들어|알아줘|저장해|이야|야)/);
+  // 발음 교정만 해당: "A를 B로 기억해", "A는 B라는 뜻이야" (개인 기억 "내 이름은 B라고 기억해"와 구분)
+  const m =
+    raw.match(/^["']?(.+?)["']?\s*(?:을|를)\s*["']?(.+?)["']?\s*(?:으로|로|라고|이라고)\s*(?:기억해|기억해줘|알아들어|알아줘|저장해)/) ??
+    raw.match(/^["']?(.+?)["']?\s*(?:은|는)\s*["']?(.+?)["']?\s*라는\s*뜻(?:이야|야|이에요|입니다)/);
   if (m && m[1] && m[2] && m[1] !== m[2]) {
     return { intent: 'remember_pronunciation', heard: m[1].trim(), intended: m[2].trim() };
   }
