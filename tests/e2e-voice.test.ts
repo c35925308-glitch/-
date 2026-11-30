@@ -134,8 +134,10 @@ describe.skipIf(!ready || !hasEspeak)('E2E: iPhone 화면에서 실제 음성 �
       });
       // 오디오가 한 번 재생되는 동안(약 45초) 안에 질문이 AI에 전달되어야 한다
       await expect.poll(() => chats.slice(before).some((c) => /안녕/.test(c)), { timeout: 40000, interval: 500 }).toBe(true);
+      // 진단: 통과해도 음성 인식 시간 기록을 남겨 느린 환경(CI)과 비교할 수 있게 한다
+      console.log('음성 인식 기록(통과): ' + JSON.stringify(srv.whisper.recent.map((r) => ({ ms: r.ms, sec: +r.audioSeconds.toFixed(2), waitMs: r.waitMs, load: [r.loadStart, r.loadEnd], restarts: r.restarts }))));
     } catch (err) {
-      console.log('엔진 이벤트:\n' + (await page.evaluate(() => ((window as any).__trace ?? []).join('\n')).catch(() => '')) + '\nAI 요청: ' + JSON.stringify(chats.slice(before)) + '\n음성 인식 기록(서버): ' + JSON.stringify(srv.whisper.recent.map((r) => ({ ms: r.ms, sec: +r.audioSeconds.toFixed(2), prompt: r.promptChars, timedOut: r.timedOut, retried: r.retried }))));
+      console.log('엔진 이벤트:\n' + (await page.evaluate(() => ((window as any).__trace ?? []).join('\n')).catch(() => '')) + '\nAI 요청: ' + JSON.stringify(chats.slice(before)) + '\n음성 인식 기록(서버): ' + JSON.stringify(srv.whisper.recent.map((r) => ({ ms: r.ms, sec: +r.audioSeconds.toFixed(2), prompt: r.promptChars, timedOut: r.timedOut, retried: r.retried, waitMs: r.waitMs, load: [r.loadStart, r.loadEnd], restarts: r.restarts }))) + '\n엔진: ' + JSON.stringify({ restarts: srv.whisper.restarts, timeouts: srv.whisper.timeouts, cancelledInFlight: srv.whisper.cancelledInFlight }) + '\nwhisper-server 출력(끝): ' + srv.whisper.serverLog.slice(-800));
       throw err;
     } finally { await browser.close(); }
   }, 120000);

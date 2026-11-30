@@ -4,6 +4,7 @@ import { createWriteStream, existsSync, readdirSync, renameSync, statSync, unlin
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { WHISPER_MODELS } from '../shared/models';
+import { loadavg } from 'node:os';
 import { join } from 'node:path';
 
 export interface SttStatus { ok: boolean; engine: 'whisper.cpp' | 'none'; detail: string; model?: string }
@@ -72,7 +73,8 @@ export class WhisperEngine {
       const proc = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
       this.proc = proc;
       let errBuf = '';
-      proc.stderr?.on('data', (d) => { errBuf = (errBuf + d.toString()).slice(-2000); });
+      this.restarts++;
+      proc.stderr?.on('data', (d) => { errBuf = (errBuf + d.toString()).slice(-2000); this.serverLog = errBuf; });
       // 이전 프로세스의 종료가 새로 시작한 프로세스를 지우지 않도록 자기 자신일 때만 정리
       proc.on('exit', (code) => { if (this.proc === proc) { this.lastError = `음성 인식 엔진 종료 (code ${code}) ${errBuf.split('\n').slice(-3).join(' ')}`; this.proc = null; this.runningModel = null; } });
       const t0 = Date.now();
@@ -98,8 +100,10 @@ export class WhisperEngine {
    * (닫힌 화면이 남긴 요청이 쌓여 다음 "자비스" 인식이 수십 초 늦어지는 것을 막음)
    */
   transcribe(wav: Uint8Array, prompt: string, audioSeconds = 0, signal?: AbortSignal): Promise<string> {
+    const queuedAt = Date.now();
     const run = this.queue.then(() => {
       if (signal?.aborted) throw Object.assign(new Error('요청이 취소되었습니다'), { name: 'AbortError' });
+      this.pendingMeta = { waitMs: Date.now() - queuedAt, loadStart: +loadavg()[0].toFixed(2) };
       return this.transcribeNow(wav, prompt, audioSeconds, signal);
     });
     this.queue = run.catch(() => {});
@@ -160,9 +164,13 @@ export class WhisperEngine {
   /** 감시 기준 최소 시간 (테스트에서 줄일 수 있음) */
   minBudgetMs = 15000;
   /** 최근 인식 기록 (진단용, 최대 20개) */
-  recent: Array<{ at: number; ms: number; audioSeconds: number; promptChars: number; timedOut: boolean; retried: boolean }> = [];
+  recent: Array<{ at: number; ms: number; audioSeconds: number; promptChars: number; timedOut: boolean; retried: boolean; waitMs?: number; loadStart?: number; loadEnd?: number; restarts?: number }> = [];
+  /** 엔진을 (다시) 시작한 횟수, whisper-server 출력 마지막 부분 (진단용) */
+  restarts = 0;
+  serverLog = '';
+  private pendingMeta: { waitMs: number; loadStart: number } | null = null;
   private note(x: { ms: number; audioSeconds: number; promptChars: number; timedOut: boolean; retried: boolean }) {
-    this.recent.push({ at: Date.now(), ...x });
+    this.recent.push({ at: Date.now(), ...x, waitMs: this.pendingMeta?.waitMs, loadStart: this.pendingMeta?.loadStart, loadEnd: +loadavg()[0].toFixed(2), restarts: this.restarts });
     if (this.recent.length > 20) this.recent.shift();
   }
   timeouts = 0;
