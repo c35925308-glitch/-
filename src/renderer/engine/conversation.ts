@@ -5,6 +5,7 @@ import { Endpointer, trimTrailingSilence, type VadEvent } from '../../shared/vad
 import { encodeWav } from '../../shared/wav';
 import { detectRepeatMisrecognition, isSelfEcho, parseYesNo, splitSentences } from '../../shared/korean';
 import { parseCommand, type ParsedCommand } from '../../shared/commands';
+import { GUIDE_TEXT, parseSettingCommand } from '../../shared/a11y';
 import { detectPersonalFact, findMemory, parseMemoryIntent, type MemoryIntent } from '../../shared/memory';
 import { ALLOWED_APPS, josa, answerTimeIntent, formatDurationKo, formatTimeKo, parseAssistantIntent, type AssistantIntent } from '../../shared/assistant';
 import { DEFAULT_SETTINGS, sensitivityRatio, type AllSettings } from '../../shared/settings';
@@ -23,6 +24,9 @@ export const STATE_LABEL: Record<JarvisState, string> = {
 
 type Listener = (payload: any) => void;
 
+/** 자비스가 말하는 중이거나 말이 끝난 뒤 이 시간 안에 "시작된" 비슷한 말만 자비스 자신의 메아리로 본다 */
+const ECHO_WINDOW_MS = 1200;
+
 export class JarvisEngine {
   api: JarvisApi;
   audio = new AudioHub();
@@ -30,7 +34,14 @@ export class JarvisEngine {
   settings: AllSettings = DEFAULT_SETTINGS;
   private ep = new Endpointer();
   private listeners = new Map<string, Set<Listener>>();
-  private recentSpeech: string[] = [];
+  /** 자비스가 최근에 한 말 (end: 말이 끝난 시각, 말하는 중이면 Infinity) */
+  private recentSpeech: Array<{ text: string; start: number; end: number }> = [];
+  /** 마지막으로 사용자 말소리가 시작된 시각 (VAD) */
+  private lastSpeechStartAt: number | null = null;
+  /** 메아리는 말하는 중이나 끝난 직후에만 생긴다: 그 이후에 사용자가 같은 말을 따라 하는 것은 정상 명령 */
+  private echoCandidates(at: number): string[] {
+    return this.recentSpeech.filter((s) => s.start <= at && (s.end === Infinity || at < s.end + ECHO_WINDOW_MS)).map((s) => s.text);
+  }
   private lastReply = '';
   private lastUserText = '';
   /** 직전에 알아들은 말 (같은 말을 다시 하면 처음에 잘못 들었다고 판단) */
@@ -126,6 +137,7 @@ export class JarvisEngine {
   private handleVad(e: VadEvent) {
     const st = this.state;
     if (e.type === 'speech-start') {
+      this.lastSpeechStartAt = Date.now();
       this.clearIdle();
       this.checkpointSeq++;
       if (st === 'speaking') {
@@ -279,7 +291,9 @@ export class JarvisEngine {
       text = rest;
     }
     // 자비스 자신의 목소리가 다시 들어온 경우 무시
-    if (isSelfEcho(text, this.recentSpeech)) {
+    const startedAt = this.lastSpeechStartAt !== null && Date.now() - this.lastSpeechStartAt < 60000 ? this.lastSpeechStartAt : Date.now();
+    this.lastSpeechStartAt = null;
+    if (isSelfEcho(text, this.echoCandidates(startedAt))) {
       this.emit('ignored', { text, reason: '자비스 자신의 음성' });
       this.setState('listening');
       this.startIdle();
@@ -320,6 +334,13 @@ export class JarvisEngine {
     }
     const cmd = parseCommand(text);
     if (cmd) return this.runCommand(cmd, text);
+    // 음성으로 설정 바꾸기 ("글씨 크게", "대기 시간 15초로") / 사용법 안내
+    const setCmd = parseSettingCommand(text);
+    if (setCmd) {
+      if (setCmd.kind === 'guide') return this.reply(GUIDE_TEXT);
+      try { this.applySettings(await this.api.saveSettings({ [setCmd.section]: setCmd.patch } as any)); } catch (err) { this.reportError(err); return this.reply('설정을 바꾸지 못했습니다.'); }
+      return this.reply(setCmd.say);
+    }
     // 개인 기억 명령 ("내 이름은 ○○야 기억해", "내 기억 알려줘")
     const mem = parseMemoryIntent(text);
     if (mem) return this.runMemory(mem).catch((e) => { this.reportError(e); return this.reply(e instanceof Error ? e.message : '처리하지 못했습니다.'); });
@@ -339,7 +360,7 @@ export class JarvisEngine {
         this.emit('confirm', { text, pairs });
         await this.speak(`혹시 ${text}라고 하셨나요?`);
         // 확인 질문에는 사용자 문장이 들어 있으므로, 사용자가 같은 말로 대답해도 자체 음성으로 오인하지 않게 제외
-        this.recentSpeech = this.recentSpeech.filter((s) => !s.startsWith('혹시 '));
+        this.recentSpeech = this.recentSpeech.filter((s) => !s.text.startsWith('혹시 '));
         this.setState('listening');
         this.startIdle();
         return;
@@ -560,12 +581,18 @@ export class JarvisEngine {
 
   private async playSpeech(text: string, wav: ArrayBuffer | null, gen: number) {
     if (gen !== this.generation) return;
-    this.recentSpeech.push(...splitSentences(text));
-    this.recentSpeech = this.recentSpeech.slice(-8);
+    const items = splitSentences(text).map((s) => ({ text: s, start: Date.now(), end: Infinity }));
+    this.recentSpeech.push(...items);
+    this.recentSpeech = this.recentSpeech.slice(-12);
     this.setState('speaking', text);
     this.emit('speaking', text);
-    if (wav) await this.audio.play(wav);
-    else await this.audio.speakBrowser(text, { speed: this.settings.voice.speed, volume: this.settings.voice.volume, deep: this.settings.voice.pitchPreset !== 'natural' });
+    try {
+      if (wav) await this.audio.play(wav);
+      else await this.audio.speakBrowser(text, { speed: this.settings.voice.speed, volume: this.settings.voice.volume, deep: this.settings.voice.pitchPreset !== 'natural' });
+    } finally {
+      const now = Date.now();
+      for (const it of items) it.end = now;
+    }
   }
 
   interruptSpeech() {

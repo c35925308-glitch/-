@@ -58,7 +58,7 @@ describe.skipIf(!ready)('E2E: iPhone 연결 / 재연결 / 동기화 / 해제', (
       await page.getByText('iPhone 등록').waitFor();
       // 2) QR 코드로 등록
       const pair = await (await desk('/api/pair/start', { method: 'POST' })).json();
-      await page.goto(`${base()}/?pair=${pair.code}`);
+      await page.goto(`${base()}/?pair=${pair.code}&noguide=1`);
       await page.getByRole('button', { name: '이 iPhone을 자비스에 등록' }).click();
       await page.getByRole('button', { name: /탭하여 자비스 시작/ }).waitFor();
 

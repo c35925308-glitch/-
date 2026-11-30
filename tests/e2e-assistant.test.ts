@@ -49,7 +49,7 @@ describe.skipIf(!ready)('E2E: 비서 기능 (AI 없이 즉시 처리)', () => {
     try {
       const pair = await (await fetch(srv.desktopUrl + '/api/pair/start', { method: 'POST', headers: { 'x-jarvis-token': srv.desktopToken } })).json();
       // 등록 링크에 debug=1을 붙여 등록이 끝날 때까지 같은 페이지에서 기다린다 (등록 직후 다른 주소로 이동하면 토큰 저장 전에 떠날 수 있음)
-      await page.goto(`https://127.0.0.1:${srv.mobileInfo.httpsPort}/?pair=${pair.code}&debug=1`);
+      await page.goto(`https://127.0.0.1:${srv.mobileInfo.httpsPort}/?pair=${pair.code}&debug=1&noguide=1`);
       await page.getByRole('button', { name: '이 iPhone을 자비스에 등록' }).click();
       await page.getByRole('button', { name: /탭하여 자비스 시작/ }).click();
       await page.waitForFunction(() => (window as any).__jarvis?.settings?.voice?.ttsEngine === 'browser');
@@ -93,7 +93,7 @@ describe.skipIf(!ready)('E2E: 비서 기능 (AI 없이 즉시 처리)', () => {
     }, { token: srv.desktopToken });
     const page = await ctx.newPage();
     try {
-      await page.goto(`${srv.desktopUrl}/index.html?debug=1`);
+      await page.goto(`${srv.desktopUrl}/index.html?debug=1&noguide=1`);
       await page.getByRole('button', { name: /탭하여 자비스 시작/ }).click();
       await page.waitForFunction(() => (window as any).__jarvis?.settings?.voice?.ttsEngine === 'browser');
       const say = (t: string) => page.evaluate((x) => (window as any).__jarvis.handleUtterance(x), t);

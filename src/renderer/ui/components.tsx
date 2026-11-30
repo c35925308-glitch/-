@@ -13,15 +13,32 @@ export function useToast() {
   return { show, node };
 }
 
+const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea, a[href], [tabindex]:not([tabindex="-1"])';
+
 export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    const before = document.activeElement as HTMLElement | null;
+    const first = box.current?.querySelector<HTMLElement>(FOCUSABLE);
+    first?.focus();
+    return () => { before?.focus?.(); };
+  }, []);
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') return onClose();
+      if (e.key !== 'Tab' || !box.current) return;
+      const items = [...box.current.querySelectorAll<HTMLElement>(FOCUSABLE)];
+      if (!items.length) return;
+      const firstEl = items[0], lastEl = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === firstEl) { e.preventDefault(); lastEl.focus(); }
+      else if (!e.shiftKey && document.activeElement === lastEl) { e.preventDefault(); firstEl.focus(); }
+    };
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
   }, [onClose]);
   return (
     <div className="modal-back" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label={title}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label={title} ref={box}>
         <div className="row" style={{ justifyContent: 'space-between', marginTop: 0 }}>
           <h2 style={{ margin: 0 }}>{title}</h2>
           <button className="small" onClick={onClose}>닫기</button>
@@ -117,6 +134,8 @@ export function ThemeControls({ t, save }: { t: ThemeSettings; save: (p: Partial
       <Slider label="빛 효과" value={Math.round(t.glow * 100)} min={0} max={100} step={5} format={(x) => x + '%'} onChange={(x) => save({ glow: x / 100 })} />
       <Slider label="회전 속도" value={t.rotationSpeed} min={0} max={3} step={0.1} format={(x) => x.toFixed(1) + '배'} onChange={(x) => save({ rotationSpeed: x })} />
       <Toggle label="데이터 입자" value={t.particles} onChange={(x) => save({ particles: x })} />
+      <Toggle label="아주 큰 글씨" value={t.largeText} onChange={(x) => save({ largeText: x })} hint="음성: 글씨 크게" />
+      <Toggle label="고대비 화면" value={t.highContrast} onChange={(x) => save({ highContrast: x })} hint="음성: 고대비 켜" />
     </>
   );
 }
@@ -492,4 +511,12 @@ export function MemoryCard({ api, memories, toast, allowSummary }: { api: Jarvis
       )}
     </>
   );
+}
+
+/** 아주 큰 글씨·고대비를 화면에 적용 */
+export function useA11yTheme(theme: { largeText: boolean; highContrast: boolean }) {
+  useEffect(() => {
+    document.body.classList.toggle('large-text', !!theme.largeText);
+    document.body.classList.toggle('high-contrast', !!theme.highContrast);
+  }, [theme.largeText, theme.highContrast]);
 }

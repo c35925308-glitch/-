@@ -75,7 +75,7 @@ describe.skipIf(!ready || !hasEspeak)('E2E: iPhone 화면에서 실제 음성 �
     try {
       // 1) QR 코드로 등록
       const pair = await (await fetch(srv.desktopUrl + '/api/pair/start', { method: 'POST', headers: { 'x-jarvis-token': srv.desktopToken } })).json();
-      await page.goto(`${base}/?pair=${pair.code}&debug=1`);
+      await page.goto(`${base}/?pair=${pair.code}&debug=1&noguide=1`);
       await page.getByRole('button', { name: '이 iPhone을 자비스에 등록' }).click();
       await page.getByRole('button', { name: /탭하여 자비스 시작/ }).waitFor({ timeout: 15000 });
       expect(srv.db.listDevices()).toHaveLength(1);
@@ -124,7 +124,7 @@ describe.skipIf(!ready || !hasEspeak)('E2E: iPhone 화면에서 실제 음성 �
     const before = chats.length;
     try {
       const pair = await (await fetch(srv.desktopUrl + '/api/pair/start', { method: 'POST', headers: { 'x-jarvis-token': srv.desktopToken } })).json();
-      await page.goto(`https://127.0.0.1:${srv.mobileInfo.httpsPort}/?pair=${pair.code}&debug=1`);
+      await page.goto(`https://127.0.0.1:${srv.mobileInfo.httpsPort}/?pair=${pair.code}&debug=1&noguide=1`);
       await page.getByRole('button', { name: '이 iPhone을 자비스에 등록' }).click();
       await page.getByRole('button', { name: /탭하여 자비스 시작/ }).click();
       await page.getByText('대기 중').first().waitFor({ timeout: 10000 });

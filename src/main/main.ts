@@ -113,7 +113,8 @@ function createOverlay() {
   lockNavigation(overlay);
   overlay.setAlwaysOnTop(true, 'screen-saver');
   overlay.setVisibleOnAllWorkspaces(true);
-  overlay.loadURL(`${srv.desktopUrl}/overlay.html`);
+  // 시험 실행(--smoke-test)에서는 처음 사용 안내를 건너뛴다
+  overlay.loadURL(`${srv.desktopUrl}/overlay.html${SMOKE_TEST ? '?noguide=1' : ''}`);
   // 투명 창은 Windows에서 ready-to-show가 늦거나 오지 않는 경우가 있어, 먼저 오는 신호로 위젯을 표시한다
   let shown = false;
   const showOnce = (by: string) => { if (shown || !overlay || overlay.isDestroyed()) return; shown = true; overlayDiag.shownBy = by; setMode('widget'); };

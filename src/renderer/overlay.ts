@@ -4,6 +4,7 @@ import { JarvisEngine, STATE_LABEL } from './engine/conversation';
 import { Hologram } from './ui/hologram';
 import { mountLogo, LOGO_CSS } from './ui/logo-widget';
 import type { AllSettings } from '../shared/settings';
+import { GUIDE_TEXT } from '../shared/a11y';
 
 const desk = window.jarvisDesktop;
 const style = document.createElement('style');
@@ -50,7 +51,11 @@ function applySettings(s: AllSettings) {
   engine.applySettings(s);
   holo.setTheme(s.theme);
   logo.setTheme(s.theme);
-  document.documentElement.style.setProperty('--c', s.theme.color);
+  document.documentElement.style.setProperty('--c', s.theme.highContrast ? '#ffd60a' : s.theme.color);
+  // 아주 큰 글씨: 홀로그램 자막도 크게
+  sub.style.fontSize = s.theme.largeText ? 'clamp(28px, 3.4vw, 48px)' : '';
+  sub.style.color = s.theme.highContrast ? '#ffffff' : '';
+  sub.style.background = s.theme.highContrast ? 'rgba(0,0,0,.85)' : '';
 }
 
 function showError(m: string) {
@@ -141,6 +146,13 @@ w.addEventListener('contextmenu', (e) => { e.preventDefault(); desk?.send('tray:
   try {
     applySettings(await api.settings());
     await engine.micOn();
+    // 처음 실행할 때 한 번만 사용법 안내 ("그만"이라고 하면 멈춤)
+    let guided = false;
+    try { guided = !!localStorage.getItem('jarvis-guided'); localStorage.setItem('jarvis-guided', '1'); } catch { /* */ }
+    if (!guided && !new URLSearchParams(location.search).has('noguide')) {
+      desk?.send('overlay:request-mode', 'hologram');
+      engine.speak(GUIDE_TEXT).finally(() => { if (engine.state === 'speaking') engine.standby(false); });
+    }
   } catch (e: any) { showError('마이크를 켤 수 없습니다: ' + e.message); }
   stateEl.textContent = STATE_LABEL[engine.state];
 })();
