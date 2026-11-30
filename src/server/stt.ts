@@ -1,6 +1,9 @@
 // whisper.cpp 음성 인식 연결 (로컬 처리, 외부 전송 없음)
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { createWriteStream, existsSync, readdirSync, renameSync, statSync, unlinkSync } from 'node:fs';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { WHISPER_MODELS } from '../shared/models';
 import { join } from 'node:path';
 
 export interface SttStatus { ok: boolean; engine: 'whisper.cpp' | 'none'; detail: string; model?: string }
@@ -9,6 +12,11 @@ export class WhisperEngine {
   private proc: ChildProcess | null = null;
   private starting: Promise<void> | null = null;
   lastError = '';
+  /** 이 엔진이 직접 실행한 whisper-server의 모델 (외부에서 실행된 서버면 null) */
+  runningModel: string | null = null;
+  /** 모델별 실측 속도: 처리 시간 ÷ 음성 길이 (RTF) */
+  stats = new Map<string, { count: number; totalRtf: number }>();
+  download: { model: string; received: number; total: number; error: string; done: boolean } | null = null;
   constructor(
     public opts: { url: string; toolsDir: string; modelsDir: string; model: string; autoStart: boolean; threads?: number },
   ) {}
@@ -60,14 +68,17 @@ export class WhisperEngine {
       if (!bin || !model) throw new Error((await this.status()).detail);
       const u = new URL(this.opts.url);
       const args = ['-m', model, '--host', '127.0.0.1', '--port', u.port || '8178', '-l', 'ko', '-nt', '-t', String(this.opts.threads ?? 4)];
-      this.proc = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+      this.runningModel = this.opts.model;
+      const proc = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+      this.proc = proc;
       let errBuf = '';
-      this.proc.stderr?.on('data', (d) => { errBuf = (errBuf + d.toString()).slice(-2000); });
-      this.proc.on('exit', (code) => { this.lastError = `음성 인식 엔진 종료 (code ${code}) ${errBuf.split('\n').slice(-3).join(' ')}`; this.proc = null; });
+      proc.stderr?.on('data', (d) => { errBuf = (errBuf + d.toString()).slice(-2000); });
+      // 이전 프로세스의 종료가 새로 시작한 프로세스를 지우지 않도록 자기 자신일 때만 정리
+      proc.on('exit', (code) => { if (this.proc === proc) { this.lastError = `음성 인식 엔진 종료 (code ${code}) ${errBuf.split('\n').slice(-3).join(' ')}`; this.proc = null; this.runningModel = null; } });
       const t0 = Date.now();
       while (Date.now() - t0 < 60000) {
         if (await this.ping()) return;
-        if (!this.proc) throw new Error(this.lastError);
+        if (this.proc !== proc) throw new Error(this.lastError || '음성 인식 엔진이 중지되었습니다');
         await new Promise((r) => setTimeout(r, 400));
       }
       throw new Error('음성 인식 엔진 시작 시간 초과');
@@ -79,8 +90,9 @@ export class WhisperEngine {
    * 16kHz 모노 WAV → 텍스트.
    * prompt: 자주 쓰는 표현과 발음 사전 단어를 넣어 사용자 어휘 쪽으로 인식을 유도한다.
    */
-  async transcribe(wav: Uint8Array, prompt: string): Promise<string> {
+  async transcribe(wav: Uint8Array, prompt: string, audioSeconds = 0): Promise<string> {
     await this.ensureRunning();
+    const t0 = Date.now();
     const fd = new FormData();
     fd.append('file', new Blob([wav], { type: 'audio/wav' }), 'audio.wav');
     fd.append('language', 'ko');
@@ -94,8 +106,66 @@ export class WhisperEngine {
     if (!r.ok) throw new Error('음성 인식 실패: HTTP ' + r.status);
     const j = (await r.json()) as { text?: string; error?: string };
     if (j.error) throw new Error('음성 인식 실패: ' + j.error);
+    if (audioSeconds >= 0.8) {
+      const model = this.runningModel ?? this.opts.model;
+      const s = this.stats.get(model) ?? { count: 0, totalRtf: 0 };
+      s.count++; s.totalRtf += (Date.now() - t0) / 1000 / audioSeconds;
+      this.stats.set(model, s);
+    }
     return (j.text ?? '').replace(/\s+/g, ' ').trim();
   }
 
-  stop() { this.proc?.kill(); this.proc = null; }
+  statsList() { return [...this.stats].map(([model, s]) => ({ model, count: s.count, avgRtf: s.totalRtf / s.count })); }
+
+  installedModels(): Array<{ file: string; sizeMB: number }> {
+    try {
+      return readdirSync(this.opts.modelsDir).filter((f) => /^ggml-.*\.bin$/.test(f)).map((f) => ({ file: f, sizeMB: Math.round(statSync(join(this.opts.modelsDir, f)).size / 1048576) }));
+    } catch { return []; }
+  }
+
+  /** 모델 변경: 직접 실행한 whisper-server를 새 모델로 다시 시작 */
+  async switchModel(model: string) {
+    if (!existsSync(join(this.opts.modelsDir, model))) throw new Error('설치되지 않은 모델입니다: ' + model);
+    // 시작 중인 엔진이 있으면 먼저 끝나기를 기다린다
+    if (this.starting) await this.starting.catch(() => {});
+    this.opts.model = model;
+    if (this.runningModel === model && (await this.ping())) return;
+    if (this.proc) {
+      const old = this.proc;
+      this.stop();
+      await new Promise<void>((r) => { if (old.exitCode !== null) r(); else old.once('exit', () => r()); setTimeout(r, 5000); });
+      for (let k = 0; k < 20 && (await this.ping()); k++) await new Promise((r) => setTimeout(r, 250));
+    }
+    await this.ensureRunning();
+  }
+
+  /** Hugging Face에서 모델 내려받기 (사용자가 버튼을 눌렀을 때만, 이어받기 없이 .part 파일 후 이름 변경) */
+  startDownload(model: string, baseUrl = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main') {
+    if (!WHISPER_MODELS.some((m) => m.file === model)) throw new Error('알 수 없는 모델: ' + model);
+    if (this.download && !this.download.done) throw new Error('이미 내려받는 중입니다: ' + this.download.model);
+    const dl = { model, received: 0, total: 0, error: '', done: false };
+    this.download = dl;
+    const out = join(this.opts.modelsDir, model);
+    const part = out + '.part';
+    (async () => {
+      try {
+        const { mkdirSync } = await import('node:fs');
+        mkdirSync(this.opts.modelsDir, { recursive: true });
+        const r = await fetch(`${baseUrl}/${model}`);
+        if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
+        dl.total = Number(r.headers.get('content-length') ?? 0);
+        const body = Readable.fromWeb(r.body as any);
+        body.on('data', (c: Buffer) => { dl.received += c.length; });
+        await pipeline(body, createWriteStream(part));
+        if (dl.received < 50 * 1048576) throw new Error('파일이 너무 작습니다');
+        renameSync(part, out);
+      } catch (e: any) {
+        dl.error = '내려받기 실패: ' + (e?.message ?? e);
+        try { unlinkSync(part); } catch { /* */ }
+      } finally { dl.done = true; }
+    })();
+    return dl;
+  }
+
+  stop() { this.proc?.kill(); this.proc = null; this.runningModel = null; }
 }

@@ -3,7 +3,7 @@ import { JarvisApi, ApiError } from './api';
 import { AudioHub } from './audio';
 import { Endpointer, trimTrailingSilence, type VadEvent } from '../../shared/vad';
 import { encodeWav } from '../../shared/wav';
-import { isSelfEcho, splitSentences } from '../../shared/korean';
+import { detectRepeatMisrecognition, isSelfEcho, parseYesNo, splitSentences } from '../../shared/korean';
 import { parseCommand, type ParsedCommand } from '../../shared/commands';
 import { DEFAULT_SETTINGS, sensitivityRatio, type AllSettings } from '../../shared/settings';
 
@@ -31,6 +31,10 @@ export class JarvisEngine {
   private recentSpeech: string[] = [];
   private lastReply = '';
   private lastUserText = '';
+  /** 직전에 알아들은 말 (같은 말을 다시 하면 처음에 잘못 들었다고 판단) */
+  private lastHeard: { text: string; ts: number } | null = null;
+  /** "혹시 ○○라고 하셨나요?" 확인 대기 */
+  private pendingConfirm: { text: string; pairs: Array<{ heard: string; intended: string }>; ts: number } | null = null;
   private chatAbort: AbortController | null = null;
   private idleTimer: number | null = null;
   private checkpointSeq = 0;
@@ -263,8 +267,49 @@ export class JarvisEngine {
       this.startIdle();
       return;
     }
+    // "혹시 ○○라고 하셨나요?"에 대한 대답 (30초 안)
+    const pc = this.pendingConfirm;
+    this.pendingConfirm = null;
+    if (pc && Date.now() - pc.ts < 30000) {
+      const yn = parseYesNo(text);
+      if (yn === true) {
+        // 사용자가 확인한 교정만 발음 사전에 저장
+        const saved: string[] = [];
+        for (const p of pc.pairs) {
+          try { await this.api.addDictionary(p.heard, p.intended); saved.push(`${p.heard}는 ${p.intended}`); } catch (e) { this.reportError(e); }
+        }
+        this.emit('learned', pc.pairs);
+        if (saved.length) await this.speak(`알겠습니다. 앞으로 ${saved.join(', ')}로 알아듣겠습니다.`);
+        this.lastHeard = null;
+        this.lastUserText = pc.text;
+        return this.ask(pc.text);
+      }
+      if (yn === false) {
+        this.lastHeard = null;
+        await this.speak('죄송합니다. 천천히 한 번만 더 말씀해 주시겠어요?');
+        this.setState('listening');
+        this.startIdle();
+        return;
+      }
+    }
     const cmd = parseCommand(text);
     if (cmd) return this.runCommand(cmd, text);
+    // 거의 같은 말을 곧바로 다시 했다면 처음 말을 잘못 알아들은 것 → 확인 질문
+    const prev = this.lastHeard;
+    this.lastHeard = { text, ts: Date.now() };
+    if (prev && Date.now() - prev.ts < 30000 && this.settings.voice.pronunciationCorrection) {
+      const pairs = detectRepeatMisrecognition(prev.text, text);
+      if (pairs) {
+        this.pendingConfirm = { text, pairs, ts: Date.now() };
+        this.emit('confirm', { text, pairs });
+        await this.speak(`혹시 ${text}라고 하셨나요?`);
+        // 확인 질문에는 사용자 문장이 들어 있으므로, 사용자가 같은 말로 대답해도 자체 음성으로 오인하지 않게 제외
+        this.recentSpeech = this.recentSpeech.filter((s) => !s.startsWith('혹시 '));
+        this.setState('listening');
+        this.startIdle();
+        return;
+      }
+    }
     this.lastUserText = text;
     await this.ask(text);
     void raw;

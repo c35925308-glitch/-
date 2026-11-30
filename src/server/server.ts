@@ -16,7 +16,9 @@ import { TtsEngine } from './tts';
 import { chatStream, ollamaStatus, type ChatMessage } from './ollama';
 import { ensureCertificates, lanAddresses } from './certs';
 import { decodeWav, encodeWav, normalizePeak, resample, rms } from '../shared/wav';
-import { detectWakeWord, isSentenceComplete, postProcessTranscript } from '../shared/korean';
+import { detectWakeWord, isSentenceComplete, postProcessTranscript, suggestCorrections } from '../shared/korean';
+import { WHISPER_MODELS, recommendModel } from '../shared/models';
+import { cpus, totalmem } from 'node:os';
 import { DEFAULT_SETTINGS, type SettingsSection } from '../shared/settings';
 
 export const VERSION = '15.0.0';
@@ -203,6 +205,34 @@ export async function createJarvisServer(opts: ServerOptions) {
       return send(res, 200, { ok: true });
     }
     if (p === '/api/recognitions') return send(res, 200, db.recentRecognitions(50));
+    // 반복해서 다시 말한 기록으로 찾은 "추천 교정"
+    if (p === '/api/suggestions') {
+      const existing = db.listDictionary().map((d) => d.heard);
+      return send(res, 200, suggestCorrections(db.recentRecognitions(500).reverse(), existing));
+    }
+
+    // ----- 음성 인식 모델 (비교/추천/변경/내려받기) -----
+    if (p === '/api/stt/models' && method === 'GET') {
+      const hw = { cpus: cpus().length, ramGB: Math.round(totalmem() / 1073741824) };
+      const stats = whisper.statsList();
+      return send(res, 200, {
+        current: whisper.opts.model, running: whisper.runningModel, installed: whisper.installedModels(), catalog: WHISPER_MODELS,
+        stats, hardware: hw, recommendation: recommendModel({ ...hw, current: whisper.opts.model, stats }), download: whisper.download,
+      });
+    }
+    if (p === '/api/stt/model' && method === 'POST') {
+      if (desktopOnly()) return;
+      const model = String((await readJson(req)).model ?? '');
+      try { await whisper.switchModel(model); } catch (e: any) { return send(res, 400, { error: e.message }); }
+      db.updateSection('voice', { whisperModel: model });
+      const all = db.getSettings();
+      broadcast({ type: 'settings', settings: all });
+      return send(res, 200, { ok: true, model });
+    }
+    if (p === '/api/stt/download' && method === 'POST') {
+      if (desktopOnly()) return;
+      try { return send(res, 200, whisper.startDownload(String((await readJson(req)).model ?? ''), process.env.WHISPER_MODEL_BASE_URL)); } catch (e: any) { return send(res, 400, { error: e.message }); }
+    }
 
     if (p === '/api/history' && method === 'GET') return send(res, 200, db.recentHistory(Number(url.searchParams.get('limit') ?? 100)));
     if (p === '/api/history' && method === 'DELETE') { db.clearHistory(); broadcast({ type: 'history-cleared' }); return send(res, 200, { ok: true }); }
@@ -230,7 +260,7 @@ export async function createJarvisServer(opts: ServerOptions) {
         writeFileSync(join(dir, `${Date.now()}.wav`), wav);
       }
       let raw = '';
-      try { raw = await whisper.transcribe(wav, sttPrompt()); } catch (e: any) { return send(res, 503, { error: e.message }); }
+      try { raw = await whisper.transcribe(wav, sttPrompt(), audio.samples.length / 16000); } catch (e: any) { return send(res, 503, { error: e.message }); }
       const dict = db.listDictionary();
       const { text, corrections } = postProcessTranscript(raw, { dictionary: dict, phrases: db.frequentPhrases(), correction: s.voice.pronunciationCorrection });
       for (const c of corrections) if (c.kind !== 'phrase') db.bumpDictionary(c.from);
