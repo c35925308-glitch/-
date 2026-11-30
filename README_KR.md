@@ -96,7 +96,7 @@ Windows에 기본으로 들어 있는 한국어 음성(Heami)은 여성 음성�
 |---|---|
 | `INSTALL_WINDOWS.bat` | 전체 설치 (백업 → 빌드 → 음성 엔진 → AI → 바로가기) |
 | `START_JARVIS.bat` / `STOP_JARVIS.bat` | 실행 / 종료 |
-| `UPDATE_JARVIS.bat` | 백업 후 최신 코드로 업데이트 (데이터 유지) |
+| `UPDATE_JARVIS.bat` | 백업 후 업데이트 (git이 있으면 최신 코드로 다시 빌드, 없으면 GitHub Release의 최신 실행 파일을 SHA256 확인 후 교체, 데이터 유지) |
 | `BUILD_WINDOWS.bat` | `release\ASTRA_JARVIS.exe` 빌드 |
 | `REPAIR_JARVIS.bat` | 음성 엔진·모델·DB·바로가기 점검 및 복구 (데이터 삭제 없음) |
 | `BACKUP_JARVIS.bat` | 소스코드 + 데이터베이스 백업 (`backup\날짜` 폴더) |
@@ -162,7 +162,17 @@ Windows에 기본으로 들어 있는 한국어 음성(Heami)은 여성 음성�
 | iPhone이 연결 안 됨 | `TEST_IPHONE.bat`, 같은 와이파이인지, 네트워크가 "개인"인지 확인 |
 | 한국어 음성이 안 나옴 | Windows 설정에서 한국어 음성 팩 설치 (자동으로 브라우저 음성으로 대체됨) |
 
-## 8. 개발자용
+## 8. 자동 빌드·배포 (GitHub Actions)
+- **CI** (`.github/workflows/ci.yml`): 코드를 올릴 때마다
+  - Linux: 타입 검사 → 전체 테스트(실제 whisper.cpp 한국어 인식, Chromium E2E) → Electron 실행 시험
+  - Windows: 테스트 → PowerShell 스크립트 문법·UTF-8 BOM 검사 → `ASTRA_JARVIS.exe` 빌드 → **실제 실행 시험**(위젯, 마이크 대기, 제어판, 서버, 호출 시 홀로그램)
+- **배포** (`.github/workflows/release.yml`): `v15.0.1` 같은 태그를 올리면 Windows에서 빌드·실행 시험 후 GitHub Release에 `ASTRA_JARVIS.exe`, `ASTRA_JARVIS_win_x64.zip`, SHA256 파일을 올립니다.
+  ```
+  git tag v15.0.1
+  git push origin v15.0.1
+  ```
+
+## 9. 개발자용
 ```
 npm install          # 라이브러리 설치
 npm run assets       # 로고·아이콘·배경화면 생성 (Node, resvg)

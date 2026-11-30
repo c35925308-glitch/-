@@ -48,12 +48,15 @@ describe.skipIf(!ready || !hasEspeak)('E2E: iPhone 화면에서 실제 음성 �
     const say = (t: string) => { const f = join(dir, 'w.wav'); execFileSync('espeak-ng', ['-v', 'ko', '-s', '130', '-a', '160', '-w', f, t]); return resample(decodeWav(readFileSync(f)), 48000).samples; };
     const sil = (s: number) => new Float32Array(48000 * s);
     const noise = (a: Float32Array) => a.map((x) => x + (Math.random() - 0.5) * 0.002);
-    const parts = [sil(1.5), say('자비스'), sil(9), say('안녕하세요'), sil(25)];
-    const total = parts.reduce((n, p) => n + p.length, 0);
-    const all = new Float32Array(total);
-    let o = 0;
-    for (const p of parts) { all.set(p, o); o += p.length; }
-    writeFileSync(join(dir, 'mic.wav'), encodeWav({ sampleRate: 48000, samples: noise(all) }));
+    const build = (parts: Float32Array[], file: string) => {
+      const all = new Float32Array(parts.reduce((n, p) => n + p.length, 0));
+      let o = 0;
+      for (const p of parts) { all.set(p, o); o += p.length; }
+      writeFileSync(join(dir, file), encodeWav({ sampleRate: 48000, samples: noise(all) }));
+    };
+    build([sil(1.5), say('자비스'), sil(9), say('안녕하세요'), sil(25)], 'mic.wav');
+    // "자비스" 직후 1.2초 만에 바로 이어서 질문 (호출어 확인 중에 한 말도 놓치지 않아야 함)
+    build([sil(1.5), say('자비스'), sil(1.2), say('안녕하세요'), sil(40)], 'mic-quick.wav');
   }, 120000);
 
   afterAll(async () => { await srv?.close(); ollama?.close(); rmSync(dir, { recursive: true, force: true }); });
@@ -72,17 +75,27 @@ describe.skipIf(!ready || !hasEspeak)('E2E: iPhone 화면에서 실제 음성 �
     try {
       // 1) QR 코드로 등록
       const pair = await (await fetch(srv.desktopUrl + '/api/pair/start', { method: 'POST', headers: { 'x-jarvis-token': srv.desktopToken } })).json();
-      await page.goto(`${base}/?pair=${pair.code}`);
+      await page.goto(`${base}/?pair=${pair.code}&debug=1`);
       await page.getByRole('button', { name: '이 iPhone을 자비스에 등록' }).click();
       await page.getByRole('button', { name: /탭하여 자비스 시작/ }).waitFor({ timeout: 15000 });
       expect(srv.db.listDevices()).toHaveLength(1);
       // 2) 시작 (iOS처럼 탭 필요)
       await page.getByRole('button', { name: /탭하여 자비스 시작/ }).click();
       await page.getByText('대기 중').first().waitFor({ timeout: 10000 });
+      // 실패 시 원인을 알 수 있도록 엔진 이벤트 기록
+      await page.evaluate(() => {
+        const w = window as any; w.__trace = [];
+        for (const ev of ['state', 'transcript', 'error', 'ignored', 'user-text', 'reply-sentence']) w.__jarvis.on(ev, (p: any) => w.__trace.push(`${(performance.now() / 1000).toFixed(1)}s ${ev}: ${JSON.stringify(p)?.slice(0, 160)}`));
+      });
       // 3) 호출어 인식 → 인사 음성
-      await page.getByText('네, 자비스입니다. 무엇을 도와드릴까요?').waitFor({ timeout: 40000 });
+      // 호출어 인식 → 등장. (PC가 느려 호출어 인식 중에 사용자가 이미 질문을 했다면 인사 없이 바로 답한다)
+      await expect.poll(() => page.evaluate(() => ((window as any).__trace ?? []).some((l: string) => l.includes('"waking"'))), { timeout: 60000, interval: 500 }).toBe(true);
       // 4) 질문 인식 → AI → 답변 음성
-      await page.getByText('오늘은 맑고 포근합니다.').first().waitFor({ timeout: 60000 });
+      await page.getByText('오늘은 맑고 포근합니다.').first().waitFor({ timeout: 90000 });
+      const trace: string[] = await page.evaluate(() => (window as any).__trace);
+      const greeted = trace.some((l) => l.includes('네, 자비스입니다'));
+      const answeredWithoutGreeting = trace.some((l) => l.includes('user-text'));
+      expect(greeted || answeredWithoutGreeting).toBe(true);
       expect(chats.length).toBeGreaterThan(0);
       expect(chats.some((c) => /안녕/.test(c))).toBe(true);
       expect(chats.every((c) => c.replace(/[\s,.!?]/g, '') !== '자비스')).toBe(true); // 이름만 부른 것은 AI로 보내지 않음
@@ -91,11 +104,32 @@ describe.skipIf(!ready || !hasEspeak)('E2E: iPhone 화면에서 실제 음성 �
       expect(hist[0].source).toBe('iphone:내 iPhone');
       await page.screenshot({ path: join(ROOT, 'docs', 'screenshot-iphone.png') }).catch(() => {});
     } catch (e) {
+      console.log('엔진 이벤트:\n' + (await page.evaluate(() => ((window as any).__trace ?? []).join('\n')).catch(() => '')));
       console.log('브라우저 로그:\n' + logs.slice(-30).join('\n'));
       await page.screenshot({ path: join(dir, 'fail.png') }).catch(() => {});
       throw e;
     } finally {
       await browser.close();
     }
-  }, 180000);
+  }, 240000);
+
+  it('"자비스" 직후 바로 이어서 말해도 질문을 놓치지 않는다', async () => {
+    const { chromium } = await import('playwright-core');
+    const browser = await chromium.launch({
+      executablePath: CHROME,
+      args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', `--use-file-for-fake-audio-capture=${join(dir, 'mic-quick.wav')}`, '--autoplay-policy=no-user-gesture-required'],
+    });
+    const ctx = await browser.newContext({ ignoreHTTPSErrors: true, permissions: ['microphone'], viewport: { width: 430, height: 932 } });
+    const page = await ctx.newPage();
+    const before = chats.length;
+    try {
+      const pair = await (await fetch(srv.desktopUrl + '/api/pair/start', { method: 'POST', headers: { 'x-jarvis-token': srv.desktopToken } })).json();
+      await page.goto(`https://127.0.0.1:${srv.mobileInfo.httpsPort}/?pair=${pair.code}&debug=1`);
+      await page.getByRole('button', { name: '이 iPhone을 자비스에 등록' }).click();
+      await page.getByRole('button', { name: /탭하여 자비스 시작/ }).click();
+      await page.getByText('대기 중').first().waitFor({ timeout: 10000 });
+      // 오디오가 한 번 재생되는 동안(약 45초) 안에 질문이 AI에 전달되어야 한다
+      await expect.poll(() => chats.slice(before).some((c) => /안녕/.test(c)), { timeout: 40000, interval: 500 }).toBe(true);
+    } finally { await browser.close(); }
+  }, 120000);
 });

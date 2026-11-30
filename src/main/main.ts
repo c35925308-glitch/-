@@ -34,6 +34,8 @@ let tray: Tray | null = null;
 let mode: 'widget' | 'hologram' | 'fullscreen' | 'hidden' = 'widget';
 let engineState: any = { state: 'off', label: '시작 중', mic: false };
 let quitting = false;
+/** 시험 실행 진단: 오버레이가 어떤 경로로 표시되었는지 */
+const overlayDiag = { readyToShow: false, loads: 0, crashes: 0, shownBy: '' };
 
 const settings = (): AllSettings => srv.db.getSettings();
 const log = (...a: any[]) => console.log('[main]', ...a);
@@ -112,9 +114,18 @@ function createOverlay() {
   overlay.setAlwaysOnTop(true, 'screen-saver');
   overlay.setVisibleOnAllWorkspaces(true);
   overlay.loadURL(`${srv.desktopUrl}/overlay.html`);
-  overlay.once('ready-to-show', () => setMode('widget'));
+  // 투명 창은 Windows에서 ready-to-show가 늦거나 오지 않는 경우가 있어, 먼저 오는 신호로 위젯을 표시한다
+  let shown = false;
+  const showOnce = (by: string) => { if (shown || !overlay || overlay.isDestroyed()) return; shown = true; overlayDiag.shownBy = by; setMode('widget'); };
+  overlay.once('ready-to-show', () => { overlayDiag.readyToShow = true; showOnce('ready-to-show'); });
+  overlay.webContents.on('did-finish-load', () => {
+    overlayDiag.loads++;
+    if (!shown) setTimeout(() => showOnce('did-finish-load'), 300);
+    else if (mode !== 'hidden') setMode(mode); // 다시 불러온 뒤에도 현재 화면 상태 유지
+  });
+  setTimeout(() => showOnce('timeout'), 5000);
   overlay.on('close', (e) => { if (!quitting) { e.preventDefault(); setMode('hidden'); } });
-  overlay.webContents.on('render-process-gone', (_e, d) => { log('오버레이 재시작:', d.reason); if (!quitting) setTimeout(() => overlay?.reload(), 1000); });
+  overlay.webContents.on('render-process-gone', (_e, d) => { overlayDiag.crashes++; log('오버레이 재시작:', d.reason); if (!quitting) setTimeout(() => overlay?.reload(), 1000); });
 }
 
 function openPanel(dialogName?: string) {
@@ -167,6 +178,12 @@ function emergencyStop() {
   srv.bus.emit('emergency-stop');
   srv.broadcast({ type: 'emergency-stop' });
   setMode('widget');
+}
+
+/** 시험 실행 결과: 화면 출력 + (JARVIS_SMOKE_OUT이 있으면) 파일. Windows GUI 프로그램은 콘솔 출력이 안 보일 수 있어 파일도 쓴다 */
+function smokeLog(line: string) {
+  console.log(line);
+  if (process.env.JARVIS_SMOKE_OUT) { try { require('node:fs').appendFileSync(process.env.JARVIS_SMOKE_OUT, line + '\n', 'utf8'); } catch { /* */ } }
 }
 
 function exePath() { return process.env.PORTABLE_EXECUTABLE_FILE || process.execPath; }
@@ -322,11 +339,11 @@ async function main() {
       const health = await fetch(srv.desktopUrl + '/api/health', { headers: { 'x-jarvis-token': srv.desktopToken } }).then((r) => r.json()).catch((e) => ({ error: String(e) }));
       const overlayState = await overlay?.webContents.executeJavaScript('document.body.className + "|" + document.getElementById("state").textContent').catch((e) => 'ERR ' + e);
       const panelTitle = await panel?.webContents.executeJavaScript('document.querySelector(".title")?.textContent + "|" + document.querySelectorAll("button.big").length').catch((e) => 'ERR ' + e);
-      console.log('SMOKE_RESULT ' + JSON.stringify({ overlayVisible: ok, overlayBounds: overlay?.getBounds(), overlayState, panelTitle, engineState, health: { version: health.version, mobile: health.mobile?.running } }));
+      smokeLog('SMOKE_RESULT ' + JSON.stringify({ overlayVisible: ok, overlayBounds: overlay?.getBounds(), overlayState, panelTitle, engineState, health: { version: health.version, mobile: health.mobile?.running }, overlayDiag }));
       if (process.env.JARVIS_SMOKE_WAKE) {
         engineCommand('wake');
         await new Promise((r) => setTimeout(r, 4000));
-        console.log('SMOKE_WAKE ' + JSON.stringify({ mode, bounds: overlay?.getBounds(), engineState }));
+        smokeLog('SMOKE_WAKE ' + JSON.stringify({ mode, bounds: overlay?.getBounds(), engineState }));
       }
       if (process.env.JARVIS_SMOKE_SHOT) {
         const { writeFileSync } = await import('node:fs');
