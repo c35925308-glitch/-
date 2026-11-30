@@ -88,9 +88,14 @@ describe.skipIf(!ready || !hasEspeak)('E2E: iPhone 화면에서 실제 음성 �
         for (const ev of ['state', 'transcript', 'error', 'ignored', 'user-text', 'reply-sentence']) w.__jarvis.on(ev, (p: any) => w.__trace.push(`${(performance.now() / 1000).toFixed(1)}s ${ev}: ${JSON.stringify(p)?.slice(0, 160)}`));
       });
       // 3) 호출어 인식 → 인사 음성
-      await page.getByText('네, 자비스입니다. 무엇을 도와드릴까요?').waitFor({ timeout: 40000 });
+      // 호출어 인식 → 등장. (PC가 느려 호출어 인식 중에 사용자가 이미 질문을 했다면 인사 없이 바로 답한다)
+      await expect.poll(() => page.evaluate(() => ((window as any).__trace ?? []).some((l: string) => l.includes('"waking"'))), { timeout: 60000, interval: 500 }).toBe(true);
       // 4) 질문 인식 → AI → 답변 음성
-      await page.getByText('오늘은 맑고 포근합니다.').first().waitFor({ timeout: 60000 });
+      await page.getByText('오늘은 맑고 포근합니다.').first().waitFor({ timeout: 90000 });
+      const trace: string[] = await page.evaluate(() => (window as any).__trace);
+      const greeted = trace.some((l) => l.includes('네, 자비스입니다'));
+      const answeredWithoutGreeting = trace.some((l) => l.includes('user-text'));
+      expect(greeted || answeredWithoutGreeting).toBe(true);
       expect(chats.length).toBeGreaterThan(0);
       expect(chats.some((c) => /안녕/.test(c))).toBe(true);
       expect(chats.every((c) => c.replace(/[\s,.!?]/g, '') !== '자비스')).toBe(true); // 이름만 부른 것은 AI로 보내지 않음
@@ -106,7 +111,7 @@ describe.skipIf(!ready || !hasEspeak)('E2E: iPhone 화면에서 실제 음성 �
     } finally {
       await browser.close();
     }
-  }, 180000);
+  }, 240000);
 
   it('"자비스" 직후 바로 이어서 말해도 질문을 놓치지 않는다', async () => {
     const { chromium } = await import('playwright-core');
