@@ -65,3 +65,50 @@ describe('반복 환각 정리 (CI에서 본 실제 출력)', () => {
     expect(w.rest.replace(/\s/g, '').length).toBeLessThan(2); // 인사 후 듣기 (질문으로 처리하지 않음)
   });
 });
+
+describe.skipIf(isWin)('처리 중에 연결이 끊긴 요청 (가짜 whisper-server 실행)', () => {
+  let dir: string;
+  let engine: WhisperEngine;
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), 'jarvis-cancel-'));
+    const marker = join(dir, 'slow-once');
+    // 처음 실행된 프로세스는 한 번 인식에 4초 (취소 불가), 다시 시작된 프로세스는 즉시 응답
+    const fake = `#!/usr/bin/env node
+const http = require('http'); const fs = require('fs');
+const port = Number(process.argv[process.argv.indexOf('--port') + 1]);
+const slow = !fs.existsSync(${JSON.stringify(marker)});
+if (slow) fs.writeFileSync(${JSON.stringify(marker)}, 'x');
+let busyUntil = 0;
+http.createServer((req, res) => {
+  if (req.url !== '/inference') return res.end('ok');
+  req.on('data', () => {}); req.on('end', () => {
+    const start = Math.max(Date.now(), busyUntil); const dur = slow ? 4000 : 50; busyUntil = start + dur;
+    setTimeout(() => { try { res.end(JSON.stringify({ text: '자비스' })); } catch {} }, busyUntil - Date.now());
+  });
+}).listen(port, '127.0.0.1');
+`;
+    require('node:fs').mkdirSync(join(dir, 'whisper'), { recursive: true });
+    require('node:fs').mkdirSync(join(dir, 'models'), { recursive: true });
+    writeFileSync(join(dir, 'whisper', 'whisper-server'), fake);
+    chmodSync(join(dir, 'whisper', 'whisper-server'), 0o755);
+    writeFileSync(join(dir, 'models', 'ggml-small.bin'), 'x');
+    engine = new WhisperEngine({ url: 'http://127.0.0.1:18192', toolsDir: dir, modelsDir: join(dir, 'models'), model: 'ggml-small.bin', autoStart: true });
+  });
+  afterAll(() => { engine?.stop(); rmSync(dir, { recursive: true, force: true }); });
+
+  it('처리 중에 화면이 닫히면 엔진을 다시 시작해 다음 "자비스"가 밀리지 않음', async () => {
+    const wav = encodeWav({ sampleRate: 16000, samples: new Float32Array(16000) });
+    await engine.ensureRunning();
+    const ac = new AbortController();
+    const first = engine.transcribe(wav, '', 3, ac.signal).catch((e) => e.name);
+    await new Promise((r) => setTimeout(r, 300));
+    ac.abort(); // 인식 도중 iPhone 화면을 닫음
+    const t0 = Date.now();
+    const next = await engine.transcribe(wav, '', 1);
+    expect(await first).toBe('AbortError');
+    expect(next).toBe('자비스');
+    expect(engine.cancelledInFlight).toBe(1);
+    // 다시 시작하지 않았다면 남은 약 3.7초를 기다려야 한다
+    expect(Date.now() - t0).toBeLessThan(2500);
+  }, 30000);
+});

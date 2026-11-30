@@ -140,6 +140,8 @@ export class WhisperEngine {
         if (!retried && !signal?.aborted) return this.transcribeNow(wav, '', audioSeconds, signal, true);
         throw new Error('음성 인식 시간 초과 (엔진을 다시 시작했습니다)');
       }
+      // 요청한 쪽이 끊겼는데 whisper-server는 계속 계산 중 → 다음 인식이 그만큼 밀리므로 엔진을 다시 시작해 실제로 취소한다
+      if (signal?.aborted) { this.cancelledInFlight++; await this.restart(); }
       throw e;
     }
     if (!r.ok) throw new Error('음성 인식 실패: HTTP ' + r.status);
@@ -164,6 +166,8 @@ export class WhisperEngine {
     if (this.recent.length > 20) this.recent.shift();
   }
   timeouts = 0;
+  /** 처리 중에 연결이 끊겨 엔진을 다시 시작한 횟수 */
+  cancelledInFlight = 0;
 
   /** 직접 실행한 whisper-server를 끄고 다시 켠다 (외부에서 실행된 서버는 건드리지 않음) */
   async restart() {
