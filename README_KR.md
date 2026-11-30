@@ -109,7 +109,8 @@ Windows에 기본으로 들어 있는 한국어 음성(Heami)은 여성 음성�
 | `config\*_SETTINGS.json` | 기본 설정 (VOICE / DESKTOP / MOBILE / THEME / AI) |
 | `assets\` | `JARVIS_LOGO.png/.svg`, `JARVIS_ICON.ico`, `JARVIS_ICON_512/192.png`, `JARVIS_APPLE_TOUCH_ICON.png`, `JARVIS_WALLPAPER_4K/FHD.png`, `JARVIS_IPHONE_WALLPAPER.png`, `JARVIS_IPHONE_LOCKSCREEN.png` |
 | `IPHONE_SETUP_KR.md` | iPhone 연결·Siri 단축어·배경화면 설정 안내 |
-| `PROMPT_NEXT_KR.md` | 다음 단계용 Claude Code 프롬프트 |
+| `PROMPT_NEXT_KR.md` | 다음 단계용 Claude Code 프롬프트 (1~4: 실기 검증, iPhone, 목소리 적응, 기능 확장) |
+| `PROMPT_NEXT2_KR.md` | 추가 프롬프트 (5~11: 실기 점검 보고서, 대기 CPU 절약, 목소리 품질, 자동 빌드·배포, 개인 기억, 접근성, 보안 점검) |
 
 **데이터 위치**: `%APPDATA%\ASTRA JARVIS AI\` — `jarvis.db`(SQLite: 설정·발음 사전·대화 기록·기기), `config\`(설정 JSON 자동 저장), `backup\`(하루 1회 DB 자동 백업), `tools\whisper`, `models\`
 **프로그램 위치**: `%LOCALAPPDATA%\Programs\ASTRA JARVIS AI\ASTRA_JARVIS.exe`
