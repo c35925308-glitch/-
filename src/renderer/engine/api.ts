@@ -55,6 +55,13 @@ export class JarvisApi {
   profile() { return this.json<Record<string, any>>('/api/profile'); }
   saveProfile(p: Record<string, any>) { return this.json('/api/profile', { method: 'POST', body: JSON.stringify(p) }); }
   recognitions() { return this.json<any[]>('/api/recognitions'); }
+  memories() { return this.json<Array<{ id: number; text: string; importance: number; created: number; lastUsed: number }>>('/api/memories'); }
+  addMemory(text: string, importance = 2) { return this.json('/api/memories', { method: 'POST', body: JSON.stringify({ text, importance }) }); }
+  updateMemory(id: number, text: string) { return this.json(`/api/memories/${id}`, { method: 'PUT', body: JSON.stringify({ text }) }); }
+  deleteMemory(id: number) { return this.json(`/api/memories/${id}`, { method: 'DELETE' }); }
+  clearMemories() { return this.json('/api/memories', { method: 'DELETE' }); }
+  historySummary() { return this.json<{ summary: string; count: number }>('/api/history/summary'); }
+  summarizeHistory(deleteOriginal: boolean) { return this.json<{ summary: string; summarized: number; deleted: number }>('/api/history/summarize', { method: 'POST', body: JSON.stringify({ deleteOriginal }) }); }
   reminders() { return this.json<any[]>('/api/reminders'); }
   addReminder(r: { kind: 'timer' | 'alarm'; label: string; ms?: number; due?: number }) { return this.json('/api/reminders', { method: 'POST', body: JSON.stringify(r) }); }
   deleteReminder(id: number) { return this.json(`/api/reminders/${id}`, { method: 'DELETE' }); }

@@ -5,6 +5,7 @@ import { Endpointer, trimTrailingSilence, type VadEvent } from '../../shared/vad
 import { encodeWav } from '../../shared/wav';
 import { detectRepeatMisrecognition, isSelfEcho, parseYesNo, splitSentences } from '../../shared/korean';
 import { parseCommand, type ParsedCommand } from '../../shared/commands';
+import { detectPersonalFact, findMemory, parseMemoryIntent, type MemoryIntent } from '../../shared/memory';
 import { ALLOWED_APPS, josa, answerTimeIntent, formatDurationKo, formatTimeKo, parseAssistantIntent, type AssistantIntent } from '../../shared/assistant';
 import { DEFAULT_SETTINGS, sensitivityRatio, type AllSettings } from '../../shared/settings';
 
@@ -319,6 +320,9 @@ export class JarvisEngine {
     }
     const cmd = parseCommand(text);
     if (cmd) return this.runCommand(cmd, text);
+    // 개인 기억 명령 ("내 이름은 ○○야 기억해", "내 기억 알려줘")
+    const mem = parseMemoryIntent(text);
+    if (mem) return this.runMemory(mem).catch((e) => { this.reportError(e); return this.reply(e instanceof Error ? e.message : '처리하지 못했습니다.'); });
     // 날짜/시간, 알람/타이머, 메모, 프로그램 열기는 AI 없이 바로 처리
     const intent = parseAssistantIntent(text);
     if (intent) {
@@ -342,7 +346,17 @@ export class JarvisEngine {
       }
     }
     this.lastUserText = text;
+    const fact = detectPersonalFact(text);
+    const gen = this.generation;
     await this.ask(text);
+    // 자기 이야기를 했으면 답변 뒤에 "기억해 둘까요?"라고 묻는다 (자동 저장하지 않음)
+    if (fact && this.state === 'listening' && this.generation === gen + 1) {
+      const known = await this.api.memories().catch(() => [] as any[]);
+      if (!known.some((m: any) => m.text === fact)) {
+        this.emit('memory-offer', fact);
+        await this.confirmThen('방금 말씀하신 내용을 기억해 둘까요?', async () => { await this.api.addMemory(fact, 1); await this.reply('기억해 두겠습니다.'); });
+      }
+    }
     void raw;
   }
 
@@ -473,6 +487,30 @@ export class JarvisEngine {
         const app = ALLOWED_APPS.find((a) => a.id === i.app)!;
         if (!window.jarvisDesktop) return this.reply('프로그램 열기는 PC에서 말씀해 주세요.');
         return this.confirmThen(`${josa(app.label, '을', '를')} 열까요?`, async () => { await this.api.openApp(app.id); await this.reply(`${josa(app.label, '을', '를')} 열었습니다.`); });
+      }
+    }
+  }
+
+  private async runMemory(i: MemoryIntent) {
+    this.emit('memory', i);
+    switch (i.kind) {
+      case 'mem_add':
+        await this.api.addMemory(i.text, 2);
+        return this.reply(`알겠습니다. 기억해 두겠습니다. ${i.text}`);
+      case 'mem_list': {
+        const ms = await this.api.memories();
+        if (!ms.length) return this.reply('아직 기억하고 있는 내용이 없습니다.');
+        return this.reply(`${ms.length}가지를 기억하고 있습니다. ${ms.slice(0, 10).map((m: any) => m.text + '.').join(' ')}`);
+      }
+      case 'mem_delete': {
+        const m = findMemory(await this.api.memories(), i.query);
+        if (!m) return this.reply(`"${i.query}"에 대한 기억을 찾지 못했습니다.`);
+        return this.confirmThen(`"${m.text}" 기억을 지울까요?`, async () => { await this.api.deleteMemory(m.id); await this.reply('지웠습니다.'); });
+      }
+      case 'mem_clear': {
+        const ms = await this.api.memories();
+        if (!ms.length) return this.reply('지울 기억이 없습니다.');
+        return this.confirmThen(`기억 ${ms.length}개를 모두 지울까요?`, async () => { await this.api.clearMemories(); await this.reply('모든 기억을 지웠습니다.'); });
       }
     }
   }
