@@ -169,6 +169,12 @@ function emergencyStop() {
   setMode('widget');
 }
 
+/** 시험 실행 결과: 화면 출력 + (JARVIS_SMOKE_OUT이 있으면) 파일. Windows GUI 프로그램은 콘솔 출력이 안 보일 수 있어 파일도 쓴다 */
+function smokeLog(line: string) {
+  console.log(line);
+  if (process.env.JARVIS_SMOKE_OUT) { try { require('node:fs').appendFileSync(process.env.JARVIS_SMOKE_OUT, line + '\n', 'utf8'); } catch { /* */ } }
+}
+
 function exePath() { return process.env.PORTABLE_EXECUTABLE_FILE || process.execPath; }
 
 function setAutoLaunch(enabled: boolean) {
@@ -322,11 +328,11 @@ async function main() {
       const health = await fetch(srv.desktopUrl + '/api/health', { headers: { 'x-jarvis-token': srv.desktopToken } }).then((r) => r.json()).catch((e) => ({ error: String(e) }));
       const overlayState = await overlay?.webContents.executeJavaScript('document.body.className + "|" + document.getElementById("state").textContent').catch((e) => 'ERR ' + e);
       const panelTitle = await panel?.webContents.executeJavaScript('document.querySelector(".title")?.textContent + "|" + document.querySelectorAll("button.big").length').catch((e) => 'ERR ' + e);
-      console.log('SMOKE_RESULT ' + JSON.stringify({ overlayVisible: ok, overlayBounds: overlay?.getBounds(), overlayState, panelTitle, engineState, health: { version: health.version, mobile: health.mobile?.running } }));
+      smokeLog('SMOKE_RESULT ' + JSON.stringify({ overlayVisible: ok, overlayBounds: overlay?.getBounds(), overlayState, panelTitle, engineState, health: { version: health.version, mobile: health.mobile?.running } }));
       if (process.env.JARVIS_SMOKE_WAKE) {
         engineCommand('wake');
         await new Promise((r) => setTimeout(r, 4000));
-        console.log('SMOKE_WAKE ' + JSON.stringify({ mode, bounds: overlay?.getBounds(), engineState }));
+        smokeLog('SMOKE_WAKE ' + JSON.stringify({ mode, bounds: overlay?.getBounds(), engineState }));
       }
       if (process.env.JARVIS_SMOKE_SHOT) {
         const { writeFileSync } = await import('node:fs');

@@ -1,0 +1,123 @@
+# 자동 테스트: 코드를 올릴 때마다 Linux(실제 음성 인식 포함)와 Windows(EXE 실제 실행)에서 검사
+name: CI
+
+on:
+  push:
+    branches: [main, 'claude/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  WHISPER_VERSION: v1.8.2
+  WHISPER_TEST_MODEL: ggml-small.bin
+
+jobs:
+  linux:
+    name: Linux - 전체 테스트 (whisper.cpp 실제 인식, E2E, Electron)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: 라이브러리 설치
+        run: npm ci
+      - name: 음성 합성(espeak-ng), 가상 화면
+        run: sudo apt-get update && sudo apt-get install -y espeak-ng xvfb
+      - name: whisper.cpp 캐시
+        id: whisper-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/whisper
+          key: whisper-${{ runner.os }}-${{ env.WHISPER_VERSION }}-${{ env.WHISPER_TEST_MODEL }}
+      - name: whisper.cpp 빌드 + 모델 내려받기
+        if: steps.whisper-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch "$WHISPER_VERSION" https://github.com/ggml-org/whisper.cpp ~/whisper/src
+          cmake -S ~/whisper/src -B ~/whisper/build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
+          cmake --build ~/whisper/build -j 4 --target whisper-server
+          mkdir -p ~/whisper/models
+          curl -L --fail --retry 3 -o ~/whisper/models/$WHISPER_TEST_MODEL https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$WHISPER_TEST_MODEL
+          rm -rf ~/whisper/src
+      - name: Chromium (E2E 테스트용)
+        run: |
+          npx playwright-core install chromium
+          echo "CHROME_PATH=$(node -e "console.log(require('playwright-core').chromium.executablePath())")" >> "$GITHUB_ENV"
+      - name: 타입 검사
+        run: npm run typecheck
+      - name: 빌드
+        run: npm run build
+      - name: 테스트 (실제 whisper.cpp 포함)
+        run: npm test
+        env:
+          WHISPER_SERVER_BIN: /home/runner/whisper/build/bin/whisper-server
+          WHISPER_MODEL: /home/runner/whisper/models/${{ env.WHISPER_TEST_MODEL }}
+      - name: Electron 실행 시험 (가상 화면)
+        run: |
+          rm -f smoke.txt
+          xvfb-run -a -s "-screen 0 1920x1080x24" npx electron . --no-sandbox --smoke-test || true
+          node scripts/check-smoke.mjs smoke.txt
+        env:
+          JARVIS_FAKE_MIC: '1'
+          JARVIS_SMOKE_WAKE: '1'
+          JARVIS_SMOKE_OUT: smoke.txt
+          WHISPER_SERVER_BIN: /home/runner/whisper/build/bin/whisper-server
+          WHISPER_MODEL: /home/runner/whisper/models/${{ env.WHISPER_TEST_MODEL }}
+
+  windows:
+    name: Windows - 테스트, PowerShell 검사, EXE 빌드·실행
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: 라이브러리 설치
+        run: npm ci
+      - name: 타입 검사
+        run: npm run typecheck
+      - name: 테스트 (Windows 경로·서버·SQLite)
+        run: npm test
+      - name: PowerShell 스크립트 문법 검사 (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $bad = 0
+          foreach ($f in Get-ChildItem scripts\windows\*.ps1) {
+            $t = $null; $e = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$t, [ref]$e)
+            if ($e.Count) { $bad++; Write-Host "실패 $($f.Name)"; $e | ForEach-Object { "  줄 $($_.Extent.StartLineNumber): $($_.Message)" } } else { Write-Host "통과 $($f.Name)" }
+            $bytes = [IO.File]::ReadAllBytes($f.FullName)
+            if (-not ($bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)) { $bad++; Write-Host "  UTF-8 BOM 없음 (한국어 깨짐): $($f.Name)" }
+          }
+          exit $bad
+      - name: ASTRA_JARVIS.exe 빌드
+        run: npm run dist:win
+      - name: ASTRA_JARVIS.exe 실제 실행 시험
+        shell: pwsh
+        run: |
+          $env:JARVIS_FAKE_MIC = '1'
+          $env:JARVIS_SMOKE_WAKE = '1'
+          $env:JARVIS_SMOKE_OUT = "$PWD\smoke.txt"
+          Remove-Item smoke.txt -ErrorAction SilentlyContinue
+          $p = Start-Process -FilePath release\win-unpacked\ASTRA_JARVIS.exe -ArgumentList '--smoke-test' -PassThru
+          if (-not $p.WaitForExit(120000)) { Stop-Process -Id $p.Id -Force; Write-Host '시간 초과' }
+          node scripts/check-smoke.mjs smoke.txt
+      - name: 빌드 결과 올리기 (7일 보관)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ASTRA_JARVIS-windows
+          path: |
+            release/ASTRA_JARVIS.exe
+            release/ASTRA_JARVIS_win_x64.zip
+          retention-days: 7

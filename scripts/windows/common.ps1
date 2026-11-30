@@ -13,6 +13,9 @@ $WhisperVersion = 'v1.8.2'
 $WhisperZipUrl  = "https://github.com/ggml-org/whisper.cpp/releases/download/$WhisperVersion/whisper-bin-x64.zip"
 $WhisperZipSha  = 'B1514EBC099765E39FA37EB780B92A140A94C86BB0B3B3D98226B38825979732'
 $ModelBaseUrl   = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main'
+# 자동 업데이트용 GitHub Release (git 없이 업데이트할 때 사용)
+$ReleaseRepo    = 'c35925308-glitch/-'
+$ReleaseBaseUrl = "https://github.com/$ReleaseRepo/releases/latest/download"
 
 function Say([string]$m, [string]$c = 'Cyan') { Write-Host $m -ForegroundColor $c }
 function Ok([string]$m)   { Write-Host "  [OK] $m" -ForegroundColor Green }

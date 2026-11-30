@@ -55,10 +55,17 @@
           "arch": [
             "x64"
           ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
         }
       ],
       "requestedExecutionLevel": "asInvoker",
-      "signAndEditExecutable": false
+      "signAndEditExecutable": false,
+      "artifactName": "ASTRA_JARVIS_win_x64.${ext}"
     },
     "portable": {
       "artifactName": "ASTRA_JARVIS.exe"
