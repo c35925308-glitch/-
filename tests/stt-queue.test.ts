@@ -12,6 +12,7 @@ let srv: JarvisServer;
 let whisper: http.Server;
 let dir: string;
 const processed: number[] = [];
+const bodies: string[] = [];
 
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'jarvis-sttq-'));
@@ -24,6 +25,7 @@ beforeAll(async () => {
     req.on('end', () => {
       busy = busy.then(() => new Promise<void>((done) => setTimeout(() => {
         const size = Buffer.concat(chunks).length;
+        bodies.push(Buffer.concat(chunks).toString('latin1'));
         processed.push(size);
         res.end(JSON.stringify({ text: '안녕하세요' }));
         done();
@@ -60,5 +62,10 @@ describe('음성 인식 차례 관리', () => {
     // whisper는 A와 C만 처리 (B는 건너뜀) → 약 1.2초 (B까지 처리했다면 1.8초 이상)
     expect(processed).toHaveLength(2);
     expect(Date.now() - t0).toBeLessThan(1700);
+  });
+
+  it('온도 대체(fallback)를 끄고 요청 (잡음에서 수십 초 걸리는 것 방지)', () => {
+    expect(bodies.length).toBeGreaterThan(0);
+    for (const b of bodies) expect(b).toMatch(/name="temperature_inc"\r\n\r\n0\.0\r\n/);
   });
 });

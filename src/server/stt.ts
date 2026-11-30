@@ -114,7 +114,9 @@ export class WhisperEngine {
     fd.append('language', 'ko');
     fd.append('response_format', 'json');
     fd.append('temperature', '0.0');
-    fd.append('temperature_inc', '0.2');
+    // 온도 대체(fallback) 끔: 잡음·무음 구간에서 같은 소리를 최대 5번 다시 해석해 한 요청이 수십 초 걸리는 일을 막는다
+    // (측정: 잡음 5초 → 대체 켬 7.6초, 끔 2.6초 / 실제 말소리는 결과·시간 거의 같음)
+    fd.append('temperature_inc', '0.0');
     fd.append('no_timestamps', 'true');
     fd.append('suppress_nst', 'true');
     if (prompt) fd.append('prompt', prompt.slice(0, 400));
