@@ -1,0 +1,267 @@
+// 한국어 음성 인식 후처리: 자모 분해 유사도, 호출어 감지, 문장 완결 판단,
+// 반복어 정리, 환각(hallucination) 제거, 개인 발음 사전 적용.
+
+const CHO = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ';
+const JUNG = 'ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ';
+const JONG = ['', 'ㄱ', 'ㄲ', 'ㄳ', 'ㄴ', 'ㄵ', 'ㄶ', 'ㄷ', 'ㄹ', 'ㄺ', 'ㄻ', 'ㄼ', 'ㄽ', 'ㄾ', 'ㄿ', 'ㅀ', 'ㅁ', 'ㅂ', 'ㅄ', 'ㅅ', 'ㅆ', 'ㅇ', 'ㅈ', 'ㅊ', 'ㅋ', 'ㅌ', 'ㅍ', 'ㅎ'];
+
+/** 한글 음절을 자모 문자열로 분해한다. (예: "자비스" → "ㅈㅏㅂㅣㅅㅡ") */
+export function decompose(text: string): string {
+  let out = '';
+  for (const ch of text) {
+    const code = ch.charCodeAt(0) - 0xac00;
+    if (code >= 0 && code < 11172) {
+      out += CHO[Math.floor(code / 588)] + JUNG[Math.floor((code % 588) / 28)] + JONG[code % 28];
+    } else {
+      out += ch.toLowerCase();
+    }
+  }
+  return out;
+}
+
+export function levenshtein(a: string, b: string): number {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    prev = cur;
+  }
+  return prev[b.length];
+}
+
+/** 자모 단위 유사도 0~1. 발음이 조금 달라도 높은 값이 나온다. */
+export function similarity(a: string, b: string): number {
+  const ja = decompose(compact(a));
+  const jb = decompose(compact(b));
+  const max = Math.max(ja.length, jb.length);
+  if (!max) return 1;
+  return 1 - levenshtein(ja, jb) / max;
+}
+
+/** 공백과 문장부호 제거 */
+export function compact(text: string): string {
+  return text.replace(/[\s.,!?~…"'“”‘’·:;()\[\]-]+/g, '');
+}
+
+export function normalizeSpaces(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+const WAKE_BASE = ['자비스', '쟈비스', '재비스', '자비쓰', '자빗스', '자부스', '저비스', 'jarvis', 'javis', 'jabis'];
+
+export interface WakeResult {
+  found: boolean;
+  /** 호출어 뒤에 이어서 말한 내용 (예: "자비스 날씨 알려줘" → "날씨 알려줘") */
+  rest: string;
+  score: number;
+}
+
+/**
+ * 호출어 감지. 정확히 "자비스"라고 발음하지 않아도 자모 유사도로 인식한다.
+ * extraVariants: 사용자 발음 사전에서 '자비스'로 확인된 변형 발음.
+ */
+// 호출어와 비슷하지만 흔히 쓰이는 단어 (오작동 방지)
+const WAKE_EXCLUDE = ['서비스', '써비스', '자비', '재비', '사비스', '바비스', '자비심'];
+
+export function detectWakeWord(text: string, extraVariants: string[] = [], threshold = 0.72): WakeResult {
+  const variants = [...WAKE_BASE, ...extraVariants.map((v) => compact(v).toLowerCase())].filter(Boolean);
+  const words = normalizeSpaces(text.replace(/[.,!?~…"'“”]/g, ' ')).split(' ').filter(Boolean);
+  let best: WakeResult = { found: false, rest: '', score: 0 };
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i].toLowerCase();
+    // "자비스야", "자비스님", "자비스," 등 조사/호칭 허용: 앞부분 2~4음절을 검사
+    const candidates = new Set<string>([w]);
+    for (let len = 2; len <= Math.min(5, w.length); len++) candidates.add(w.slice(0, len));
+    for (const c of candidates) {
+      if (WAKE_EXCLUDE.includes(c)) continue;
+      for (const v of variants) {
+        const s = c === v ? 1 : similarity(c, v);
+        if (s > best.score) {
+          const suffix = w.slice(c.length).replace(/^(야|아|님|씨|요)/, '');
+          const rest = normalizeSpaces([suffix, ...words.slice(i + 1)].join(' '));
+          best = { found: s >= threshold, rest, score: s };
+        }
+      }
+    }
+    if (best.score >= 0.999) break;
+  }
+  if (!best.found) best.rest = '';
+  return best;
+}
+
+// 한국어 문장이 끝났다고 볼 수 있는 어미 (평서/의문/명령/청유)
+const ENDINGS = [
+  '요', '다', '까', '죠', '지', '니', '냐', '래', '줘', '봐', '해', '라', '자', '네', '군', '나', '야', '어', '아', '세요', '해줘', '알려줘',
+  '할래', '거야', '건데', '했어', '했지', '맞아', '아니', '그래', '좋아', '싫어', '고마워', '감사', '끝', '됐어', '그만', '멈춰', '정지',
+];
+const DANGLING = ['그리고', '그래서', '근데', '그런데', '그러니까', '음', '어', '저', '그', '그게', '만약', '왜냐하면', '하고', '랑', '이랑', '에서', '으로', '를', '을', '이', '가', '은', '는', '의', '도', '와', '과'];
+
+/**
+ * 문장이 완결되었는지 추정. 미완결이면 사용자가 생각 중인 것으로 보고 설정된 대기 시간(기본 10초)까지 기다린다.
+ */
+export function isSentenceComplete(text: string): boolean {
+  const t = normalizeSpaces(text);
+  if (!t) return false;
+  if (/[?!.]$/.test(t) && !/\.\.\.$|…$/.test(t)) {
+    // 마침표가 있어도 마지막 단어가 접속사면 미완결
+    const last = t.replace(/[?!.]+$/, '').split(' ').pop() ?? '';
+    return !DANGLING.includes(last);
+  }
+  if (/(\.\.\.|…|,)$/.test(t)) return false;
+  const words = t.split(' ');
+  const last = words[words.length - 1];
+  if (DANGLING.includes(last)) return false;
+  // 짧은 명령/대답 (예: "응", "그만", "날씨")도 완결로 본다
+  if (words.length === 1 && last.length <= 3) return true;
+  return ENDINGS.some((e) => last.endsWith(e));
+}
+
+/** 반복되는 말 정리: "그 그 그거" → "그거", "날씨 날씨 알려줘" → "날씨 알려줘" */
+export function collapseRepeats(text: string): string {
+  const words = normalizeSpaces(text).split(' ').filter(Boolean);
+  const out: string[] = [];
+  for (const w of words) {
+    const prev = out[out.length - 1];
+    if (prev !== undefined && (prev === w || (w.startsWith(prev) && prev.length <= 2 && w.length > prev.length))) {
+      // 같은 단어 반복이거나 말더듬("그 그거")이면 앞의 것을 대체
+      out[out.length - 1] = w;
+      continue;
+    }
+    out.push(w);
+  }
+  // 구 단위 반복 (whisper 반복 환각 포함): "A B A B A B" → "A B"
+  let joined = out.join(' ');
+  for (let n = 1; n <= 6; n++) {
+    const re = new RegExp(`((?:\\S+\\s+){${n - 1}}\\S+)(?:\\s+\\1){1,}`, 'g');
+    joined = joined.replace(re, '$1');
+  }
+  return joined;
+}
+
+// 무음/잡음에서 whisper가 자주 만들어내는 한국어 환각 문장
+const HALLUCINATIONS = [
+  '시청해주셔서 감사합니다', '시청해 주셔서 감사합니다', '구독과 좋아요', '구독 좋아요', 'mbc 뉴스', 'kbs 뉴스', '이 영상은',
+  '자막 제공', '자막은', '다음 영상에서', '감사합니다 감사합니다', 'thank you for watching', '[음악]', '(음악)', '[박수]', '♪',
+];
+
+export function stripHallucinations(text: string): string {
+  let t = text;
+  for (const h of HALLUCINATIONS) {
+    const re = new RegExp(h.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+    t = t.replace(re, ' ');
+  }
+  t = t.replace(/\[[^\]]*\]|\([^)]*음악[^)]*\)|♪+/g, ' ');
+  return normalizeSpaces(t);
+}
+
+export interface DictEntry {
+  id?: number;
+  heard: string;
+  intended: string;
+  confirmed?: boolean;
+  count?: number;
+}
+
+export interface Correction {
+  from: string;
+  to: string;
+  kind: 'dictionary' | 'fuzzy-dictionary' | 'phrase';
+}
+
+/**
+ * 개인 발음 사전 적용.
+ * 1) 사용자가 확인한 항목은 정확히 일치하면 치환
+ * 2) 자모 유사도가 매우 높은 단어(0.85 이상)도 확인된 항목에 한해 치환
+ * 3) 자주 쓰는 표현(phrases)과 문장 전체가 거의 같으면 그 표현으로 보정
+ */
+export function applyPersonalCorrections(
+  text: string,
+  dictionary: DictEntry[],
+  phrases: string[] = [],
+): { text: string; corrections: Correction[] } {
+  const corrections: Correction[] = [];
+  let out = text;
+  const confirmed = dictionary.filter((d) => d.confirmed !== false && d.heard && d.intended);
+  confirmed.sort((a, b) => b.heard.length - a.heard.length);
+  for (const d of confirmed) {
+    if (out.includes(d.heard)) {
+      out = out.split(d.heard).join(d.intended);
+      corrections.push({ from: d.heard, to: d.intended, kind: 'dictionary' });
+    }
+  }
+  // 단어 단위 퍼지 보정 (2음절 이상 단어만, 오보정 방지)
+  const words = out.split(' ');
+  let changed = false;
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (compact(w).length < 2) continue;
+    for (const d of confirmed) {
+      if (d.heard.includes(' ') || compact(d.heard).length < 2) continue;
+      if (w === d.intended) continue;
+      // 조사가 붙은 경우 ("자빗스야") 앞부분만 비교
+      const core = w.slice(0, d.heard.length);
+      const tail = w.slice(d.heard.length);
+      if (core !== d.intended && similarity(core, d.heard) >= 0.85) {
+        corrections.push({ from: core, to: d.intended, kind: 'fuzzy-dictionary' });
+        words[i] = d.intended + tail;
+        changed = true;
+        break;
+      }
+    }
+  }
+  if (changed) out = words.join(' ');
+  // 자주 쓰는 표현 보정: 짧은 문장(15자 이하)에서만, 유사도 0.8 이상
+  if (compact(out).length <= 15) {
+    let best = { p: '', s: 0 };
+    for (const p of phrases) {
+      const s = similarity(out, p);
+      if (s > best.s) best = { p, s };
+    }
+    if (best.p && best.s >= 0.8 && best.s < 1 && compact(best.p) !== compact(out)) {
+      corrections.push({ from: out, to: best.p, kind: 'phrase' });
+      out = best.p;
+    }
+  }
+  return { text: normalizeSpaces(out), corrections };
+}
+
+/** 전체 후처리 파이프라인 */
+export function postProcessTranscript(
+  raw: string,
+  opts: { dictionary?: DictEntry[]; phrases?: string[]; correction?: boolean } = {},
+): { text: string; corrections: Correction[] } {
+  let t = stripHallucinations(raw);
+  t = collapseRepeats(t);
+  if (opts.correction === false) return { text: t, corrections: [] };
+  return applyPersonalCorrections(t, opts.dictionary ?? [], opts.phrases ?? []);
+}
+
+/** 자비스 자신의 음성이 마이크로 다시 들어와 인식된 것인지 판단 (자체 음성 오인식 방지) */
+export function isSelfEcho(transcript: string, recentJarvisSpeech: string[], threshold = 0.6): boolean {
+  const t = compact(transcript);
+  if (t.length < 4) return false;
+  for (const said of recentJarvisSpeech) {
+    const s = compact(said);
+    if (!s) continue;
+    if (s.includes(t)) return true;
+    // 긴 답변의 일부만 들어온 경우: 슬라이딩 윈도우로 비교
+    const win = t.length;
+    for (let i = 0; i + win <= s.length + 2; i += Math.max(1, Math.floor(win / 3))) {
+      if (similarity(t, s.slice(i, i + win)) >= threshold + 0.15) return true;
+    }
+    if (similarity(t, s) >= threshold + 0.2) return true;
+  }
+  return false;
+}
+
+/** 답변 텍스트를 TTS용 문장 단위로 나눈다 */
+export function splitSentences(text: string): string[] {
+  return (text.match(/[^.!?。\n]+[.!?。]*|\n+/g) ?? [])
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+}
