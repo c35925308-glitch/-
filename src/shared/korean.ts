@@ -303,3 +303,65 @@ export function proposeCorrections(expected: string, heard: string): Array<{ hea
   }
   return out;
 }
+
+// ---------------- 반복 발화로 잘못 들은 단어 찾기 ----------------
+
+/**
+ * 사용자가 바로 이어서 거의 같은 문장을 다시 말했다면, 자비스가 처음 말을 잘못 알아들었을 가능성이 높다.
+ * 두 인식 결과에서 발음이 비슷한데 다르게 적힌 단어 쌍을 돌려준다 (처음 들은 말 → 다시 들은 말).
+ * 예: "오늘 날시 알려줘" → "오늘 날씨 알려줘"  ⇒ [{ heard: '날시', intended: '날씨' }]
+ * "오늘 날씨" → "내일 날씨"처럼 발음이 다른 단어는 다른 질문으로 보고 제외한다.
+ */
+export function detectRepeatMisrecognition(first: string, second: string): Array<{ heard: string; intended: string; score: number }> | null {
+  const a = compact(first), b = compact(second);
+  if (!a || !b || a === b) return null;
+  if (a.length < 3 || b.length < 3) return null;
+  if (similarity(first, second) < 0.6) return null;
+  const pairs = proposeCorrections(second, first).filter((p) => p.score >= 0.5 && compact(p.heard).length >= 1);
+  return pairs.length ? pairs : null;
+}
+
+const YES = ['응', '어', '네', '예', '맞아', '맞아요', '맞습니다', '그래', '그래요', '응응', '네네', '맞아 그거', '그거야', '그렇지', '오케이'];
+const NO = ['아니', '아니야', '아니요', '아뇨', '틀렸어', '아니에요', '노', '그거 아니야', '아닌데'];
+
+/** 확인 질문에 대한 대답: true=예, false=아니요, null=판단 불가(새로운 말) */
+export function parseYesNo(text: string): boolean | null {
+  const t = compact(text);
+  if (!t || t.length > 8) return null;
+  if (NO.some((n) => t === compact(n) || t.startsWith(compact(n)))) return false;
+  const yes = YES.map(compact);
+  if (yes.includes(t)) return true;
+  // "네 맞아요", "응 그래" 처럼 예+예 조합, 또는 "맞아요 그거" 처럼 두 글자 이상 예로 시작
+  for (const y of yes) {
+    if (!t.startsWith(y)) continue;
+    const rest = t.slice(y.length);
+    if (!rest || yes.includes(rest) || y.length >= 2) return true;
+  }
+  return null;
+}
+
+export interface RecognitionRow { raw: string; corrected: string; ts: number }
+
+/**
+ * 인식 기록에서 "추천 교정" 목록을 만든다.
+ * 30초 안에 거의 같은 문장을 다시 말한 경우의 단어 차이를 모아 자주 나온 순서로 정렬한다.
+ */
+export function suggestCorrections(rows: RecognitionRow[], existingHeard: string[] = [], limit = 20, windowMs = 30000) {
+  const sorted = [...rows].sort((x, y) => x.ts - y.ts);
+  const map = new Map<string, { heard: string; intended: string; count: number; example: string }>();
+  const skip = new Set(existingHeard.map((h) => compact(h)));
+  for (let i = 1; i < sorted.length; i++) {
+    const prev = sorted[i - 1], cur = sorted[i];
+    if (cur.ts - prev.ts > windowMs) continue;
+    const pairs = detectRepeatMisrecognition(prev.corrected || prev.raw, cur.corrected || cur.raw);
+    if (!pairs) continue;
+    for (const p of pairs) {
+      if (skip.has(compact(p.heard))) continue;
+      const key = p.heard + '→' + p.intended;
+      const e = map.get(key) ?? { heard: p.heard, intended: p.intended, count: 0, example: `${prev.corrected || prev.raw} → ${cur.corrected || cur.raw}` };
+      e.count++;
+      map.set(key, e);
+    }
+  }
+  return [...map.values()].sort((x, y) => y.count - x.count).slice(0, limit);
+}

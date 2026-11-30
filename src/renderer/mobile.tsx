@@ -45,6 +45,8 @@ function Pairing({ onPaired }: { onPaired: (token: string) => void }) {
 function Main({ token, onRevoked }: { token: string; onRevoked: () => void }) {
   const api = useMemo(() => new JarvisApi(token), [token]);
   const engine = useMemo(() => new JarvisEngine(api), [api]);
+  // 자동 테스트용: ?debug=1 로 열었을 때만 엔진을 노출
+  useEffect(() => { if (params.has('debug')) (window as any).__jarvis = engine; }, [engine]);
   const [s, setS] = useState<AllSettings>(DEFAULT_SETTINGS);
   const [dict, setDict] = useState<DictEntry[]>([]);
   const [history, setHistory] = useState<any[]>([]);

@@ -264,9 +264,20 @@ export function PronunciationTuneDialog({ api, initial, onClose, toast }: { api:
   const [logs, setLogs] = useState<any[]>([]);
   const [heard, setHeard] = useState(initial ?? '');
   const [intended, setIntended] = useState('');
-  useEffect(() => { api.recognitions().then(setLogs).catch(() => {}); }, [api]);
+  const [sugg, setSugg] = useState<Array<{ heard: string; intended: string; count: number; example: string }>>([]);
+  const loadSugg = () => api.suggestions().then(setSugg).catch(() => {});
+  useEffect(() => { api.recognitions().then(setLogs).catch(() => {}); loadSugg(); }, [api]); // eslint-disable-line
   return (
     <Modal title="개인 발음 맞춤" onClose={onClose}>
+      <h3>추천 교정 (같은 말을 다시 했을 때 달라진 단어)</h3>
+      {!sugg.length && <p className="subtitle">아직 추천할 교정이 없습니다. 자비스가 잘못 알아들어서 다시 말씀하신 기록이 쌓이면 여기에 나타납니다.</p>}
+      {sugg.map((s) => (
+        <div className="row" key={s.heard + s.intended}>
+          <span style={{ flex: 1 }}>“<b>{s.heard}</b>” → “<b style={{ color: 'var(--c)' }}>{s.intended}</b>” <span className="subtitle">({s.count}회 · 예: {s.example})</span></span>
+          <button className="small" onClick={() => api.addDictionary(s.heard, s.intended).then(() => { toast(`저장: ${s.heard} → ${s.intended}`); loadSugg(); }, (e) => toast(e.message))}>사전에 추가</button>
+        </div>
+      ))}
+      <h3 style={{ marginTop: 16 }}>직접 고치기</h3>
       <p className="subtitle">자비스가 잘못 알아들은 부분을 고르고, 원래 하려던 말을 적어 주세요. 다음부터 자동으로 고쳐 듣습니다.</p>
       <div className="row">
         <input aria-label="잘못 들린 말" placeholder="잘못 들린 말" value={heard} onChange={(e) => setHeard(e.target.value)} style={{ flex: 1 }} />
@@ -316,3 +327,45 @@ export function TextAsk({ onAsk }: { onAsk: (t: string) => void }) {
 }
 
 export type SettingsSaver = <K extends keyof AllSettings>(section: K, patch: Partial<AllSettings[K]>) => void;
+
+/** 음성 인식 모델: 실제 측정 속도와 PC 성능으로 추천, 변경, 내려받기 (PC 전용) */
+export function ModelPanel({ api, toast }: { api: JarvisApi; toast: (m: string) => void }) {
+  const [info, setInfo] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const load = () => api.sttModels().then(setInfo).catch(() => {});
+  useEffect(() => { load(); const t = setInterval(load, 3000); return () => clearInterval(t); }, [api]); // eslint-disable-line
+  if (!info) return null;
+  const installed = new Set(info.installed.map((m: any) => m.file));
+  const statOf = (f: string) => info.stats.find((s: any) => s.model === f);
+  const dl = info.download;
+  return (
+    <div style={{ marginTop: 14 }}>
+      <h3>음성 인식 모델</h3>
+      <div className="notice">💡 추천: <b>{info.catalog.find((m: any) => m.file === info.recommendation.model)?.label ?? info.recommendation.model}</b> — {info.recommendation.reason}</div>
+      <table>
+        <thead><tr><th>모델</th><th>크기</th><th>측정 속도</th><th></th></tr></thead>
+        <tbody>
+          {info.catalog.map((m: any) => {
+            const st = statOf(m.file);
+            const isCur = info.current === m.file;
+            return (
+              <tr key={m.file}>
+                <td>{m.label}{isCur && <b style={{ color: 'var(--c)' }}> · 사용 중</b>}</td>
+                <td>{m.sizeMB}MB</td>
+                <td>{st ? `말한 시간의 ${Math.round(st.avgRtf * 100)}% (${st.count}회)` : '측정 전'}</td>
+                <td>
+                  {isCur ? null : installed.has(m.file)
+                    ? <button className="small" disabled={busy} onClick={async () => { setBusy(true); try { await api.setSttModel(m.file); toast(m.label + ' 모델로 바꿨습니다'); load(); } catch (e: any) { toast(e.message); } finally { setBusy(false); } }}>이 모델 사용</button>
+                    : <button className="small" disabled={!!dl && !dl.done} onClick={() => api.downloadSttModel(m.file).then(load, (e) => toast(e.message))}>내려받기</button>}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      {dl && !dl.done && <div className="row"><label>{dl.model} 내려받는 중</label><div className="meter"><i style={{ width: `${dl.total ? Math.round((dl.received / dl.total) * 100) : 0}%` }} /></div></div>}
+      {dl && dl.done && dl.error && <div className="error">{dl.error}</div>}
+      <p className="subtitle">측정 속도가 낮을수록 빠릅니다. 대화할 때마다 실제 인식 시간을 재서 추천을 다시 계산합니다.</p>
+    </div>
+  );
+}

@@ -60,7 +60,7 @@ $model = 'ggml-small.bin'
 if (-not $Unattended -and -not (Get-ChildItem $ModelsDir -Filter 'ggml-*.bin' -ErrorAction SilentlyContinue)) {
   Say '음성 인식 모델을 고르세요:'
   Say '  1) 보통 정확도, 빠름   - ggml-small.bin (466MB)  [기본]'
-  Say '  2) 높은 정확도 (발음이 독특하거나 작은 목소리에 유리, 고성능 PC 권장) - ggml-large-v3-turbo-q5_0.bin (547MB)'
+  Say '  2) 높은 정확도 (발음이 독특하거나 작은 목소리에 유리, CPU 12코어 이상 또는 고성능 PC 권장 - 보통 PC에서는 small보다 몇 배 느림) - ggml-large-v3-turbo-q5_0.bin (547MB)'
   if ((Read-Host '번호 (Enter=1)') -eq '2') { $model = 'ggml-large-v3-turbo-q5_0.bin' }
 }
 try { Install-WhisperModel $model } catch { Fail $_ }

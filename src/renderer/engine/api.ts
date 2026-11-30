@@ -55,6 +55,10 @@ export class JarvisApi {
   profile() { return this.json<Record<string, any>>('/api/profile'); }
   saveProfile(p: Record<string, any>) { return this.json('/api/profile', { method: 'POST', body: JSON.stringify(p) }); }
   recognitions() { return this.json<any[]>('/api/recognitions'); }
+  suggestions() { return this.json<Array<{ heard: string; intended: string; count: number; example: string }>>('/api/suggestions'); }
+  sttModels() { return this.json<any>('/api/stt/models'); }
+  setSttModel(model: string) { return this.json('/api/stt/model', { method: 'POST', body: JSON.stringify({ model }) }); }
+  downloadSttModel(model: string) { return this.json('/api/stt/download', { method: 'POST', body: JSON.stringify({ model }) }); }
   command(cmd: string, args: any = {}) { return this.json('/api/command', { method: 'POST', body: JSON.stringify({ cmd, args }) }); }
   emergencyStop() { return this.json('/api/emergency-stop', { method: 'POST' }); }
   sync() { return this.json('/api/sync', { method: 'POST' }); }

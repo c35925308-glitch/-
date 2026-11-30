@@ -327,7 +327,7 @@ async function main() {
       if (process.env.JARVIS_SMOKE_SHOT) {
         const { writeFileSync } = await import('node:fs');
         if (overlay) writeFileSync(join(process.env.JARVIS_SMOKE_SHOT, 'overlay.png'), (await overlay.webContents.capturePage()).toPNG());
-        if (panel) writeFileSync(join(process.env.JARVIS_SMOKE_SHOT, 'panel.png'), (await panel.webContents.capturePage()).toPNG());
+        if (panel) { await panel.webContents.executeJavaScript("document.querySelector('h3')?.scrollIntoView()").catch(() => {}); await new Promise((r) => setTimeout(r, 300)); writeFileSync(join(process.env.JARVIS_SMOKE_SHOT, 'panel.png'), (await panel.webContents.capturePage()).toPNG()); }
       }
       quitting = true;
       app.quit();

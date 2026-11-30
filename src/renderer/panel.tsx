@@ -9,7 +9,7 @@ import { DEFAULT_SETTINGS, type AllSettings } from '../shared/settings';
 import type { DictEntry } from '../shared/korean';
 import {
   useToast, Modal, VoiceControls, ThemeControls, DictionaryDialog, RecognitionTestDialog, EnrollDialog,
-  PronunciationTuneDialog, HistoryView, TextAsk, Slider, Toggle, Seg,
+  PronunciationTuneDialog, HistoryView, TextAsk, Slider, Toggle, Seg, ModelPanel,
 } from './ui/components';
 
 const desk = window.jarvisDesktop;
@@ -143,6 +143,7 @@ function App() {
           <button className="big" onClick={() => withOverlayMicPaused('test')}>🧪 음성 인식 테스트</button>
           <button className="big" onClick={() => setDialog('dict')}>📖 발음 사전 ({dict.length})</button>
         </div>
+        <ModelPanel api={api} toast={toast.show} />
       </div>
 
       <div className="card">
