@@ -1,0 +1,140 @@
+﻿# ASTRA JARVIS AI - Windows 공통 함수 (UTF-8 BOM으로 저장해야 한국어가 깨지지 않습니다)
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
+
+$Root       = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$AppData    = Join-Path $env:APPDATA 'ASTRA JARVIS AI'
+$InstallDir = Join-Path $env:LOCALAPPDATA 'Programs\ASTRA JARVIS AI'
+$Exe        = Join-Path $InstallDir 'ASTRA_JARVIS.exe'
+$ToolsDir   = Join-Path $AppData 'tools'
+$ModelsDir  = Join-Path $AppData 'models'
+$WhisperVersion = 'v1.8.2'
+$WhisperZipUrl  = "https://github.com/ggml-org/whisper.cpp/releases/download/$WhisperVersion/whisper-bin-x64.zip"
+$WhisperZipSha  = 'B1514EBC099765E39FA37EB780B92A140A94C86BB0B3B3D98226B38825979732'
+$ModelBaseUrl   = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main'
+
+function Say([string]$m, [string]$c = 'Cyan') { Write-Host $m -ForegroundColor $c }
+function Ok([string]$m)   { Write-Host "  [OK] $m" -ForegroundColor Green }
+function Warn([string]$m) { Write-Host "  [!] $m" -ForegroundColor Yellow }
+function Fail([string]$m) { Write-Host "  [X] $m" -ForegroundColor Red }
+function Ask([string]$q) { $a = Read-Host "$q (Y/N)"; return ($a -match '^\s*[Yyㅛ]') }
+function Title([string]$t) { Write-Host ''; Write-Host "==== $t ====" -ForegroundColor Cyan }
+
+function Download([string]$url, [string]$out) {
+  New-Item -ItemType Directory -Force -Path (Split-Path $out) | Out-Null
+  $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+  if ($curl) {
+    # 이어받기 지원 (-C -)
+    & curl.exe -L --fail --retry 3 -C - -o "$out" "$url"
+    if ($LASTEXITCODE -ne 0) { throw "다운로드 실패: $url" }
+  } else {
+    Invoke-WebRequest -Uri $url -OutFile $out -UseBasicParsing
+  }
+}
+
+function Find-AppExe {
+  foreach ($p in @($Exe, (Join-Path $Root 'release\win-unpacked\ASTRA_JARVIS.exe'), (Join-Path $Root 'release\ASTRA_JARVIS.exe'), (Join-Path $Root 'ASTRA_JARVIS.exe'))) {
+    if (Test-Path $p) { return $p }
+  }
+  return $null
+}
+
+# 소스코드와 데이터베이스 백업 (기존 파일은 지우지 않음)
+function Backup-Jarvis([string]$reason = 'backup') {
+  $ts = Get-Date -Format 'yyyyMMdd-HHmmss'
+  $dest = Join-Path $Root "backup\$ts-$reason"
+  New-Item -ItemType Directory -Force -Path $dest | Out-Null
+  $src = Join-Path $dest 'source'
+  & robocopy "$Root" "$src" /E /NFL /NDL /NJH /NJS /NP /XD node_modules release dist backup .git | Out-Null
+  if (Test-Path $AppData) {
+    $data = Join-Path $dest 'data'
+    New-Item -ItemType Directory -Force -Path $data | Out-Null
+    foreach ($f in @('jarvis.db')) { $p = Join-Path $AppData $f; if (Test-Path $p) { Copy-Item $p $data } }
+    $cfg = Join-Path $AppData 'config'
+    if (Test-Path $cfg) { Copy-Item $cfg (Join-Path $data 'config') -Recurse }
+  }
+  Ok "백업 완료: $dest"
+  return $dest
+}
+
+function New-JarvisShortcuts([string]$target) {
+  $ws = New-Object -ComObject WScript.Shell
+  $icon = Join-Path (Split-Path $target) 'resources\assets\JARVIS_ICON.ico'
+  if (-not (Test-Path $icon)) { $icon = Join-Path $Root 'assets\JARVIS_ICON.ico' }
+  $links = @(
+    (Join-Path ([Environment]::GetFolderPath('Desktop')) 'ASTRA JARVIS AI.lnk'),
+    (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\ASTRA JARVIS AI.lnk')
+  )
+  foreach ($l in $links) {
+    $s = $ws.CreateShortcut($l)
+    $s.TargetPath = $target
+    $s.WorkingDirectory = Split-Path $target
+    $s.IconLocation = "$icon,0"
+    $s.Description = 'ASTRA JARVIS AI - 한국어 음성 AI 비서'
+    $s.Save()
+    Ok "바로가기: $l"
+  }
+}
+
+function Get-KoreanVoices {
+  Add-Type -AssemblyName System.Speech
+  $s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+  $v = $s.GetInstalledVoices() | Where-Object { $_.Enabled -and $_.VoiceInfo.Culture.Name -eq 'ko-KR' } | ForEach-Object { $_.VoiceInfo }
+  $s.Dispose()
+  return $v
+}
+
+function Find-WhisperServer {
+  foreach ($p in @((Join-Path $ToolsDir 'whisper\Release\whisper-server.exe'), (Join-Path $ToolsDir 'whisper\whisper-server.exe'), (Join-Path $ToolsDir 'whisper\bin\whisper-server.exe'))) {
+    if (Test-Path $p) { return $p }
+  }
+  return $null
+}
+
+function Install-Whisper {
+  $srv = Find-WhisperServer
+  if ($srv) { Ok "whisper.cpp 설치되어 있음: $srv"; return }
+  Say "whisper.cpp $WhisperVersion 내려받는 중 (무료, 오픈소스, 약 5MB)..."
+  $zip = Join-Path $env:TEMP 'jarvis-whisper-bin-x64.zip'
+  Download $WhisperZipUrl $zip
+  $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
+  if ($hash -ne $WhisperZipSha) { throw "whisper.cpp 파일 검증 실패 (SHA256 불일치: $hash)" }
+  $dest = Join-Path $ToolsDir 'whisper'
+  New-Item -ItemType Directory -Force -Path $dest | Out-Null
+  Expand-Archive -Path $zip -DestinationPath $dest -Force
+  Ok "whisper.cpp 설치 완료: $(Find-WhisperServer)"
+}
+
+function Install-WhisperModel([string]$name = 'ggml-small.bin') {
+  New-Item -ItemType Directory -Force -Path $ModelsDir | Out-Null
+  $out = Join-Path $ModelsDir $name
+  if ((Test-Path $out) -and ((Get-Item $out).Length -gt 50MB)) { Ok "음성 인식 모델 있음: $name"; return }
+  Say "음성 인식 모델 $name 내려받는 중 (수백 MB, 처음 한 번만)..."
+  Download "$ModelBaseUrl/$name" $out
+  if ((Get-Item $out).Length -lt 50MB) { throw "모델 파일이 올바르지 않습니다: $out" }
+  Ok "모델 설치 완료: $out"
+}
+
+function Stop-Jarvis {
+  foreach ($n in @('ASTRA_JARVIS', 'whisper-server')) {
+    Get-Process -Name $n -ErrorAction SilentlyContinue | ForEach-Object { $_.CloseMainWindow() | Out-Null; Start-Sleep -Milliseconds 800; if (-not $_.HasExited) { Stop-Process -Id $_.Id -Force } }
+  }
+}
+
+# Windows PowerShell 5.1에서 stderr를 쓰는 프로그램(whisper, ollama)이 오류로 중단되지 않도록 실행
+function Invoke-Native([string]$exe, [string[]]$argList) {
+  $old = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  try { $out = & $exe @argList 2>$null; return ($out -join "`n") } finally { $ErrorActionPreference = $old }
+}
+
+function Find-Ollama {
+  $c = Get-Command ollama -ErrorAction SilentlyContinue
+  if ($c) { return $c.Source }
+  $p = Join-Path $env:LOCALAPPDATA "Programs\Ollama\ollama.exe"
+  if (Test-Path $p) { return $p }
+  return $null
+}
+
+function Test-OllamaRunning { try { $null = Invoke-RestMethod "http://127.0.0.1:11434/api/tags" -TimeoutSec 3; return $true } catch { return $false } }

@@ -22,7 +22,7 @@ type Dialog = null | 'dict' | 'test' | 'enroll' | 'tune' | 'qr' | 'reset' | 'dev
 function App() {
   const api = useMemo(() => new JarvisApi(), []);
   // 테스트/미리듣기 전용 엔진 (호출어 대기 없음)
-  const engine = useMemo(() => { const e = new JarvisEngine(api); e.wakeWordEnabled = false; return e; }, [api]);
+  const engine = useMemo(() => { const e = new JarvisEngine(api); e.wakeWordEnabled = false; e.conversationEnabled = false; return e; }, [api]);
   const [s, setS] = useState<AllSettings>(DEFAULT_SETTINGS);
   const [dict, setDict] = useState<DictEntry[]>([]);
   const [history, setHistory] = useState<any[]>([]);

@@ -34,7 +34,7 @@ try {
   document.body.appendChild(big);
   const l2 = mountLogo(big, engine.settings.theme);
   setInterval(() => { const l = engine.getLevels(); l2.setLevel(Math.max(l.mic, l.out)); }, 50);
-  holo = { state: '', appear: () => (big.style.display = 'block'), disappear: () => (big.style.display = 'none'), setTheme: (t) => l2.setTheme(t), setVisibleImmediate: (v) => (big.style.display = v ? 'block' : 'none') } as any;
+  holo = { state: '', appear: () => (big.style.display = 'block'), disappear: () => (big.style.display = 'none'), setTheme: (t: AllSettings["theme"]) => l2.setTheme(t), setVisibleImmediate: (v: boolean) => (big.style.display = v ? 'block' : 'none') } as any;
 }
 holo.setVisibleImmediate(false);
 

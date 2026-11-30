@@ -59,6 +59,7 @@ function Main({ token, onRevoked }: { token: string; onRevoked: () => void }) {
   const holo = useRef<Hologram>();
   const toast = useToast();
   const wantMic = useRef(false);
+  const [micOn, setMicOn] = useState(false);
 
   useEffect(() => {
     holo.current = new Hologram(canvas.current!, { levels: () => engine.getLevels(), spectrum: () => engine.audio.spectrum() }, DEFAULT_SETTINGS.theme);
@@ -70,7 +71,7 @@ function Main({ token, onRevoked }: { token: string; onRevoked: () => void }) {
       engine.on('waiting', (w) => setSub(`나: ${w.text || '…'}  (계속 말씀하세요 · 최대 ${w.seconds}초)`)),
       engine.on('speaking', (t) => setSub(t)),
       engine.on('error', (m) => toast.show(m)),
-      engine.on('mic', (on) => { wantMic.current = on; }),
+      engine.on('mic', (on) => { wantMic.current = on; setMicOn(on); }),
     ];
     const ws = api.connect((m) => {
       if (m.type === 'revoked') return onRevoked();
@@ -154,7 +155,7 @@ function Main({ token, onRevoked }: { token: string; onRevoked: () => void }) {
       ) : (
         <div className="grid">
           <button className={'big wide ' + (busy ? 'on' : '')} style={{ minHeight: 96, fontSize: 26 }} onClick={() => (busy ? engine.standby() : engine.wake())}>{busy ? '⏸ 대화 끝내기' : '💬 대화하기'}</button>
-          <button className={'big ' + (engine.audio.micOn ? 'on' : '')} onClick={() => (engine.audio.micOn ? engine.micOff() : engine.micOn())}>{engine.audio.micOn ? '🎤 마이크 끄기' : '🎤 마이크 켜기'}</button>
+          <button className={'big ' + (micOn ? 'on' : '')} onClick={() => (micOn ? engine.micOff() : engine.micOn().catch((e) => toast.show(e.message)))}>{micOn ? '🎤 마이크 끄기' : '🎤 마이크 켜기'}</button>
           <button className="big" onClick={() => engine.standby()}>대기 모드</button>
           <button className="big danger wide" onClick={() => { engine.emergencyStop(); api.emergencyStop().catch(() => {}); }}>⛔ 긴급 정지</button>
         </div>

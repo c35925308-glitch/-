@@ -1,0 +1,11 @@
+{
+  "autoLaunch": true,
+  "widgetSize": 180,
+  "opacity": 1,
+  "displayId": null,
+  "widgetPosition": null,
+  "hologramVisible": true,
+  "alwaysOnTop": true,
+  "clickThrough": true,
+  "hologramMode": "center"
+}

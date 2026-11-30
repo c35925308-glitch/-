@@ -1,6 +1,6 @@
 // whisper.cpp 음성 인식 연결 (로컬 처리, 외부 전송 없음)
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 export interface SttStatus { ok: boolean; engine: 'whisper.cpp' | 'none'; detail: string; model?: string }
@@ -22,7 +22,15 @@ export class WhisperEngine {
   private modelPath(): string | null {
     const p = join(this.opts.modelsDir, this.opts.model);
     if (existsSync(p)) return p;
-    return process.env.WHISPER_MODEL && existsSync(process.env.WHISPER_MODEL) ? process.env.WHISPER_MODEL : null;
+    if (process.env.WHISPER_MODEL && existsSync(process.env.WHISPER_MODEL)) return process.env.WHISPER_MODEL;
+    // 설정한 모델이 없으면 설치된 모델 중 한국어 정확도가 높은 순서로 사용
+    const prefer = ['ggml-large-v3-turbo-q5_0.bin', 'ggml-large-v3-turbo.bin', 'ggml-medium.bin', 'ggml-small.bin', 'ggml-base.bin'];
+    try {
+      const have = readdirSync(this.opts.modelsDir).filter((f) => /^ggml-.*\.bin$/.test(f));
+      const pick = prefer.find((f) => have.includes(f)) ?? have[0];
+      if (pick) { this.opts.model = pick; return join(this.opts.modelsDir, pick); }
+    } catch { /* 폴더 없음 */ }
+    return null;
   }
 
   async ping(): Promise<boolean> {

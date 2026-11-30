@@ -41,6 +41,10 @@ export class JarvisEngine {
   private recorder: ((e: VadEvent) => void) | null = null;
   /** 이 기기에서 호출어 대기를 할지 (모바일은 화면이 켜져 있을 때만) */
   wakeWordEnabled = true;
+  /** false면 녹음 테스트/미리 듣기 전용 (제어판 보조 엔진): 대화를 시작하지 않는다 */
+  conversationEnabled = true;
+  /** 말 끊기 시 이미 대기 중인 다음 문장까지 모두 취소하기 위한 번호 */
+  private speechEpoch = 0;
 
   constructor(api: JarvisApi) {
     this.api = api;
@@ -104,6 +108,7 @@ export class JarvisEngine {
     const events = this.ep.push(f);
     for (const e of events) {
       if (this.recorder) { this.recorder(e); continue; }
+      if (!this.conversationEnabled) continue;
       this.handleVad(e);
     }
   }
@@ -114,7 +119,9 @@ export class JarvisEngine {
       this.clearIdle();
       this.checkpointSeq++;
       if (st === 'speaking') {
-        // 사용자가 말하면 자비스 음성 중단 (말 끊기)
+        // 사용자가 말하면 자비스 음성 중단 (말 끊기): 남은 문장과 생성 중인 답변까지 취소
+        this.generation++;
+        this.cancelThinking();
         this.interruptSpeech();
         this.setState('listening');
       } else if (st === 'thinking') {
@@ -330,16 +337,18 @@ export class JarvisEngine {
   private enqueueSpeech(text: string, gen: number) {
     // 다음 문장의 음성을 미리 합성해 두고 순서대로 재생
     const audioP = this.fetchTts(text).catch(() => null);
+    const epoch = this.speechEpoch;
     this.speakQueue = this.speakQueue.then(async () => {
-      if (gen !== this.generation) return;
+      if (gen !== this.generation || epoch !== this.speechEpoch) return;
       await this.playSpeech(text, await audioP, gen);
     });
   }
 
   async speak(text: string, preview?: any): Promise<void> {
     const gen = this.generation;
+    const epoch = this.speechEpoch;
     const audio = await this.fetchTts(text, preview).catch(() => null);
-    if (gen !== this.generation) return;
+    if (gen !== this.generation || epoch !== this.speechEpoch) return;
     await this.playSpeech(text, audio, gen);
   }
 
@@ -359,6 +368,7 @@ export class JarvisEngine {
   }
 
   interruptSpeech() {
+    this.speechEpoch++;
     this.speakQueue = Promise.resolve();
     this.audio.stopPlayback();
   }
