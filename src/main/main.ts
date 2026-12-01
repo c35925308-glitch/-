@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, copyFileSync, readdirSync } from 'node:fs';
 import { createJarvisServer, type JarvisServer } from '../server/server';
 import { applyWallpaper, restoreWallpaper } from './wallpaper';
 import type { AllSettings } from '../shared/settings';
+import { isOwnUrl } from '../shared/security';
 
 const args = process.argv.slice(1);
 const SERVER_ONLY = args.includes('--server-only');
@@ -91,7 +92,9 @@ function securePrefs() {
 
 function lockNavigation(win: BrowserWindow) {
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
-  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith(srv.desktopUrl)) e.preventDefault(); });
+  win.webContents.on('will-navigate', (e, url) => { if (!isOwnUrl(url, srv.desktopUrl)) e.preventDefault(); });
+  win.webContents.on('will-redirect', (e, url) => { if (!isOwnUrl(url, srv.desktopUrl)) e.preventDefault(); });
+  win.webContents.on('will-attach-webview', (e) => e.preventDefault());
 }
 
 function createOverlay() {
@@ -210,48 +213,54 @@ function registerIpc() {
   ipcMain.on('desktop:token', (e) => {
     // 자비스 자체 창에만 토큰 제공
     const url = e.sender.getURL();
-    e.returnValue = url.startsWith(srv.desktopUrl + '/') ? srv.desktopToken : '';
+    e.returnValue = isOwnUrl(url, srv.desktopUrl) ? srv.desktopToken : '';
   });
-  ipcMain.on('engine:state', (_e, st) => { engineState = { ...engineState, ...st }; panel?.webContents.send('engine:state', st); updateTray(); });
-  ipcMain.on('engine:mic', (_e, on) => { engineState.mic = on; panel?.webContents.send('engine:mic', on); updateTray(); });
-  ipcMain.on('engine:error', (_e, m) => log('엔진 오류:', m));
-  ipcMain.on('engine:server', () => {});
-  ipcMain.on('overlay:request-mode', (_e, m) => setMode(m));
-  ipcMain.on('overlay:move', (_e, { dx, dy }) => {
-    if (!overlay || mode !== 'widget') return;
+  // 모든 IPC 요청은 자비스 자체 화면에서 온 것만 처리 (다른 페이지가 열리더라도 PC 기능 호출 불가)
+  const own = (e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) => isOwnUrl(e.senderFrame?.url ?? e.sender.getURL(), srv.desktopUrl);
+  const on = (ch: string, fn: (e: Electron.IpcMainEvent, ...a: any[]) => void) => ipcMain.on(ch, (e, ...a) => { if (own(e)) fn(e, ...a); else log('거부된 IPC:', ch); });
+  const handle = (ch: string, fn: (e: Electron.IpcMainInvokeEvent, ...a: any[]) => any) => ipcMain.handle(ch, (e, ...a) => { if (!own(e)) throw new Error('허용되지 않은 화면'); return fn(e, ...a); });
+  on('engine:state', (_e, st) => { engineState = { ...engineState, ...st }; panel?.webContents.send('engine:state', st); updateTray(); });
+  on('engine:mic', (_e, on) => { engineState.mic = on; panel?.webContents.send('engine:mic', on); updateTray(); });
+  on('engine:error', (_e, m) => log('엔진 오류:', m));
+  on('engine:server', () => {});
+  const MODES = ['widget', 'hologram', 'fullscreen', 'hidden'];
+  on('overlay:request-mode', (_e, m) => { if (MODES.includes(m)) setMode(m); });
+  on('overlay:move', (_e, d) => {
+    const dx = Number(d?.dx), dy = Number(d?.dy);
+    if (!overlay || mode !== 'widget' || !Number.isFinite(dx) || !Number.isFinite(dy) || Math.abs(dx) > 5000 || Math.abs(dy) > 5000) return;
     const [x, y] = overlay.getPosition();
     overlay.setPosition(Math.round(x + dx), Math.round(y + dy));
   });
-  ipcMain.on('overlay:move-end', () => {
+  on('overlay:move-end', () => {
     if (!overlay) return;
     const [x, y] = overlay.getPosition();
     const n = srv.db.updateSection('desktop', { widgetPosition: { x, y } });
     void n;
   });
-  ipcMain.on('ui:command', (_e, c) => {
+  on('ui:command', (_e, c) => {
     if (c === 'hologram-show') setMode('hologram');
     else if (c === 'hologram-hide') setMode('hidden');
     else if (c === 'fullscreen') setMode('fullscreen');
     else if (c === 'small') setMode('widget');
   });
-  ipcMain.on('panel:open', () => openPanel());
-  ipcMain.on('tray:menu', () => trayMenu().popup());
-  ipcMain.on('emergency-stop', () => emergencyStop());
-  ipcMain.handle('engine:get-state', () => engineState);
-  ipcMain.handle('overlay:set-mode', (_e, m) => { setMode(m); return { message: m === 'hidden' ? '홀로그램을 숨겼습니다 (음성 호출은 계속 동작)' : undefined }; });
-  ipcMain.handle('desktop:displays', () => screen.getAllDisplays().map((d) => ({ id: d.id, width: d.size.width, height: d.size.height, primary: d.id === screen.getPrimaryDisplay().id })));
-  ipcMain.handle('desktop:autolaunch-get', () => app.getLoginItemSettings({ path: exePath(), args: ['--hidden'] }).openAtLogin);
-  ipcMain.handle('desktop:autolaunch-set', (_e, enabled: boolean) => {
+  on('panel:open', () => openPanel());
+  on('tray:menu', () => trayMenu().popup());
+  on('emergency-stop', () => emergencyStop());
+  handle('engine:get-state', () => engineState);
+  handle('overlay:set-mode', (_e, m) => { if (!MODES.includes(m)) throw new Error('알 수 없는 화면 모드'); setMode(m); return { message: m === 'hidden' ? '홀로그램을 숨겼습니다 (음성 호출은 계속 동작)' : undefined }; });
+  handle('desktop:displays', () => screen.getAllDisplays().map((d) => ({ id: d.id, width: d.size.width, height: d.size.height, primary: d.id === screen.getPrimaryDisplay().id })));
+  handle('desktop:autolaunch-get', () => app.getLoginItemSettings({ path: exePath(), args: ['--hidden'] }).openAtLogin);
+  handle('desktop:autolaunch-set', (_e, enabled: boolean) => {
     if (!app.isPackaged) return { enabled: false, message: '개발 모드에서는 자동 실행을 설정하지 않습니다 (EXE에서 동작)' };
     const r = setAutoLaunch(!!enabled);
     srv.db.updateSection('desktop', { autoLaunch: r });
     return { enabled: r, message: r ? 'Windows 로그인 시 자비스가 자동 실행됩니다' : '자동 실행을 껐습니다' };
   });
-  ipcMain.handle('desktop:shortcut', () => {
+  handle('desktop:shortcut', () => {
     const made = createShortcuts();
     return { message: `바로가기를 만들었습니다: 바탕화면, 시작 메뉴 (${made.length}개)` };
   });
-  ipcMain.handle('wallpaper:apply', async () => {
+  handle('wallpaper:apply', async () => {
     const d = targetDisplay();
     const big = d.size.width * d.scaleFactor >= 2560;
     const file = join(ASSETS, big ? 'JARVIS_WALLPAPER_4K.png' : 'JARVIS_WALLPAPER_FHD.png');
@@ -263,7 +272,7 @@ function registerIpc() {
     await applyWallpaper(USER, file);
     return { message: '자비스 배경화면을 적용했습니다 (기존 배경화면 백업 완료)' };
   });
-  ipcMain.handle('wallpaper:restore', async () => {
+  handle('wallpaper:restore', async () => {
     const p = await restoreWallpaper(USER);
     return { message: '기존 배경화면으로 복원했습니다: ' + p };
   });
@@ -294,8 +303,8 @@ async function main() {
   registerIpc();
 
   // 마이크 권한: 자비스 자체 화면에만 허용
-  session.defaultSession.setPermissionRequestHandler((wc, permission, cb) => cb(permission === 'media' && wc.getURL().startsWith(srv.desktopUrl)));
-  session.defaultSession.setPermissionCheckHandler((wc, permission) => permission === 'media' && !!wc && wc.getURL().startsWith(srv.desktopUrl));
+  session.defaultSession.setPermissionRequestHandler((wc, permission, cb) => cb(permission === 'media' && isOwnUrl(wc.getURL(), srv.desktopUrl)));
+  session.defaultSession.setPermissionCheckHandler((wc, permission) => permission === 'media' && !!wc && isOwnUrl(wc.getURL(), srv.desktopUrl));
 
   srv.bus.on('settings', (s: AllSettings) => {
     if (!overlay) return;
@@ -362,7 +371,14 @@ app.on('window-all-closed', () => { /* 트레이에서 계속 실행 */ });
 app.on('before-quit', () => { quitting = true; });
 app.on('will-quit', async (e) => {
   globalShortcut.unregisterAll();
-  if (srv) { e.preventDefault(); const s = srv; srv = undefined as any; await s.close().catch(() => {}); app.exit(0); }
+  if (srv) {
+    e.preventDefault();
+    const s = srv;
+    srv = undefined as any;
+    // 종료 정리가 어떤 이유로든 늦어지면 5초 뒤 강제로 끝냄 (CI에서 종료 대기로 멈춘 적 있음)
+    await Promise.race([s.close().catch(() => {}), new Promise((r) => setTimeout(r, 5000))]);
+    app.exit(0);
+  }
 });
 
 main().catch((e) => {

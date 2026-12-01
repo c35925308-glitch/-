@@ -97,11 +97,11 @@ export async function createJarvisServer(opts: ServerOptions) {
   let pairing: { code: string; expires: number; attempts: number } | null = null;
 
   // ---------- 인증 ----------
+  /** 길이와 상관없이 비교 시간이 일정한 문자열 비교 (토큰·연결 코드를 한 글자씩 맞혀 보는 공격 방지) */
+  const safeEqual = (x: string, y: string) => { const a = createHash('sha256').update(x).digest(); const b = createHash('sha256').update(y).digest(); return timingSafeEqual(a, b) && x.length === y.length; };
   function authenticate(token: string | null | undefined): Principal | null {
-    if (!token) return null;
-    const a = Buffer.from(token);
-    const b = Buffer.from(desktopToken);
-    if (a.length === b.length && timingSafeEqual(a, b)) return { kind: 'desktop' };
+    if (!token || typeof token !== 'string' || token.length > 200) return null;
+    if (safeEqual(token, desktopToken)) return { kind: 'desktop' };
     const dev = db.findDeviceByHash(sha256(token));
     if (dev) { db.touchDevice(dev.id); return { kind: 'device', id: dev.id, name: dev.name }; }
     return null;
@@ -184,7 +184,8 @@ export async function createJarvisServer(opts: ServerOptions) {
       if (!pairing || Date.now() > pairing.expires) return send(res, 410, { error: '연결 코드가 만료되었습니다. PC에서 QR코드를 다시 표시하세요.' });
       pairing.attempts++;
       if (pairing.attempts > 5) { pairing = null; return send(res, 429, { error: '시도 횟수를 초과했습니다. QR코드를 다시 표시하세요.' }); }
-      if (String(body.code ?? '') !== pairing.code) return send(res, 403, { error: '연결 코드가 올바르지 않습니다' });
+      // 연결 코드는 6자리 숫자 문자열만 (숫자·배열 등 다른 형태는 거부)
+      if (typeof body.code !== 'string' || !/^\d{6}$/.test(body.code) || !safeEqual(body.code, pairing.code)) return send(res, 403, { error: '연결 코드가 올바르지 않습니다' });
       pairing = null;
       const token = randomBytes(32).toString('hex');
       const id = randomUUID();
@@ -196,8 +197,8 @@ export async function createJarvisServer(opts: ServerOptions) {
       return send(res, 200, { token, id, name });
     }
 
-    const token = (req.headers['x-jarvis-token'] as string) || url.searchParams.get('token');
-    const who = authenticate(token);
+    // HTTP API는 헤더로만 인증 (주소에 토큰을 넣으면 기록·화면 공유로 새어 나갈 수 있음). 주소 토큰은 WebSocket에서만 허용
+    const who = authenticate(req.headers['x-jarvis-token'] as string | undefined);
     if (!who) return send(res, 401, { error: isMobile ? '등록되지 않은 기기입니다. PC에서 QR코드로 다시 연결하세요.' : '인증 실패' });
     const desktopOnly = () => { if (who.kind !== 'desktop') { send(res, 403, { error: 'PC에서만 가능한 기능입니다' }); return true; } return false; };
 
@@ -511,6 +512,8 @@ export async function createJarvisServer(opts: ServerOptions) {
   function makeHandler(isMobile: boolean) {
     return async (req: http.IncomingMessage, res: http.ServerResponse) => {
       try {
+        // 데스크톱 서버는 127.0.0.1/localhost 주소로 온 요청만 받음 (DNS 리바인딩: 다른 사이트 주소가 127.0.0.1을 가리키게 하는 공격 차단)
+        if (!isMobile && !isLocalHost(req.headers.host)) return send(res, 403, { error: '허용되지 않은 주소' });
         const url = new URL(req.url ?? '/', 'http://x');
         if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url, isMobile);
         if (isMobile && (url.pathname === '/overlay.html' || url.pathname === '/panel.html')) return send(res, 404, { error: '없음' });
@@ -523,9 +526,15 @@ export async function createJarvisServer(opts: ServerOptions) {
     };
   }
 
-  function attachWs(server: http.Server | https.Server) {
+  function isLocalHost(host: string | undefined) {
+    const h = (host ?? '').toLowerCase().replace(/:\d+$/, '');
+    return h === '127.0.0.1' || h === 'localhost' || h === '[::1]';
+  }
+
+  function attachWs(server: http.Server | https.Server, isMobile: boolean) {
     const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
     server.on('upgrade', (req, socket, head) => {
+      if (!isMobile && !isLocalHost(req.headers.host)) return socket.destroy();
       const url = new URL(req.url ?? '/', 'http://x');
       if (url.pathname !== '/ws') return socket.destroy();
       const who = authenticate(url.searchParams.get('token'));
@@ -534,6 +543,10 @@ export async function createJarvisServer(opts: ServerOptions) {
         clients.set(ws, who);
         ws.send(JSON.stringify({ type: 'hello', version: VERSION, principal: who.kind, settings: db.getSettings(), dictionary: db.listDictionary(), history: db.recentHistory(50), profile: db.getProfile(), devices: db.listDevices(), reminders: db.pendingReminders(), memos: db.listMemos(), memories: db.listMemories() }));
         broadcast({ type: 'clients', count: clients.size, devices: [...clients.values()].filter((c) => c.kind === 'device').map((c: any) => c.name) });
+        // 너무 큰 메시지 등 연결 오류: 처리하지 않으면 서버 전체가 멈출 수 있다.
+        // ws 라이브러리가 알맞은 종료 코드(예: 1009)를 보내고 그 연결만 닫으므로 여기서는 오류만 받아 둔다
+        // (바로 terminate하면 Windows에서 종료 코드가 전달되기 전에 연결이 끊김)
+        ws.on('error', () => {});
         let alive = true;
         ws.on('pong', () => { alive = true; });
         const ping = setInterval(() => { if (!alive) return ws.terminate(); alive = false; ws.ping(); }, 15000);
@@ -554,7 +567,7 @@ export async function createJarvisServer(opts: ServerOptions) {
 
   // ---------- 데스크톱 서버 (127.0.0.1 전용) ----------
   const desktopServer = http.createServer(makeHandler(false));
-  attachWs(desktopServer);
+  attachWs(desktopServer, false);
   await new Promise<void>((r, j) => { desktopServer.once('error', j); desktopServer.listen(opts.desktopPort ?? 0, '127.0.0.1', () => r()); });
   const desktopPort = (desktopServer.address() as any).port as number;
   const desktopUrl = `http://127.0.0.1:${desktopPort}`;
@@ -568,7 +581,7 @@ export async function createJarvisServer(opts: ServerOptions) {
     try {
       const certs = ensureCertificates(join(opts.dataDir, 'certs'), [settings0.mobile.vpnHost]);
       mobileServer = https.createServer({ key: certs.key, cert: certs.cert }, makeHandler(true));
-      attachWs(mobileServer);
+      attachWs(mobileServer, true);
       const hp = opts.mobilePortOverride ?? settings0.mobile.httpsPort;
       await new Promise<void>((r, j) => { mobileServer!.once('error', j); mobileServer!.listen(hp, '0.0.0.0', () => r()); });
       mobileInfo.httpsPort = (mobileServer.address() as any).port;
@@ -622,7 +635,12 @@ export async function createJarvisServer(opts: ServerOptions) {
       whisper.stop();
       wakeEngine.stop();
       for (const ws of clients.keys()) ws.terminate();
-      await Promise.all([desktopServer, mobileServer, certServer].filter(Boolean).map((s) => new Promise((r) => s!.close(() => r(null)))));
+      for (const ac of activeChats) ac.abort();
+      // 처리 중인 요청·열어 둔 연결(keep-alive)이 끝나기를 기다리지 않고 닫는다 (기다리면 프로그램이 꺼지지 않고 멈출 수 있음)
+      const servers = [desktopServer, mobileServer, certServer].filter(Boolean) as Array<http.Server | https.Server>;
+      const closing = Promise.all(servers.map((s) => new Promise((r) => s.close(() => r(null)))));
+      for (const s of servers) s.closeAllConnections();
+      await closing;
       db.close();
     },
   };

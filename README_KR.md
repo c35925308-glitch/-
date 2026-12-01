@@ -167,6 +167,7 @@ PSOLA는 30초 분량에 약 1초가 더 걸립니다. 어느 쪽이 더 자연�
 **프로그램 위치**: `%LOCALAPPDATA%\Programs\ASTRA JARVIS AI\ASTRA_JARVIS.exe`
 
 ## 5. 보안과 개인정보
+전체 보안 점검 결과와 남은 위험은 [docs/SECURITY_REVIEW_KR.md](docs/SECURITY_REVIEW_KR.md)에 있습니다 (공격 시도 자동 테스트: `tests/security.test.ts`).
 - 음성은 PC에서만 글자로 바뀌고, **소리 파일은 저장하지 않습니다** (제어판 "음성 녹음 저장 동의"를 켠 경우에만 PC에 저장).
 - 외부로 음성/대화를 보내지 않습니다. AI(Ollama)와 음성 인식(whisper.cpp) 모두 로컬입니다.
 - PC 제어판 서버는 `127.0.0.1`(이 PC 안)에서만 열리고, 접속 토큰이 필요합니다.
