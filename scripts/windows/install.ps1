@@ -64,6 +64,8 @@ if (-not $Unattended -and -not (Get-ChildItem $ModelsDir -Filter 'ggml-*.bin' -E
   if ((Read-Host '번호 (Enter=1)') -eq '2') { $model = 'ggml-large-v3-turbo-q5_0.bin' }
 }
 try { Install-WhisperModel $model } catch { Fail $_ }
+# 호출어("자비스") 대기용 가벼운 모델: 대기 중 CPU 사용을 약 3분의 1로 줄임 (없으면 주 모델로 확인)
+try { Install-WhisperModel 'ggml-base.bin' } catch { Warn "호출어용 가벼운 모델을 받지 못했습니다. 주 모델로 대기합니다: $_" }
 
 Title '5. 무료 로컬 AI (Ollama)'
 $ollama = Find-Ollama

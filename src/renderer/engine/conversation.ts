@@ -24,6 +24,9 @@ export const STATE_LABEL: Record<JarvisState, string> = {
 
 type Listener = (payload: any) => void;
 
+/** 호출어 확인에 보내는 앞부분 길이 (초) */
+const WAKE_PREFIX_SEC = 2.5;
+
 /** 자비스가 말하는 중이거나 말이 끝난 뒤 이 시간 안에 "시작된" 비슷한 말만 자비스 자신의 메아리로 본다 */
 const ECHO_WINDOW_MS = 1200;
 
@@ -54,6 +57,8 @@ export class JarvisEngine {
   private idleTimer: number | null = null;
   private checkpointSeq = 0;
   private sttBusy = false;
+  /** 호출어 확인 요청 수 (진단·측정용) */
+  wakeChecks = 0;
   /** 호출어를 확인하는 동안 이어서 한 말 (버리지 않고 등장 직후 처리) */
   private queuedAudio: Float32Array | null = null;
   private speakQueue: Promise<void> = Promise.resolve();
@@ -189,11 +194,22 @@ export class JarvisEngine {
   private async handleWakeCandidate(audio: Float32Array) {
     if (!this.wakeWordEnabled || this.sttBusy || audio.length < 16000 * 0.3) return;
     this.sttBusy = true;
+    this.wakeChecks++;
     try {
-      const r = await this.api.stt(this.toWav(audio), 'wake');
+      // 긴 소리(TV, 대화)는 앞부분만 호출어 확인에 보낸다: "자비스"는 말의 맨 앞에 오기 때문 (인식 부담 감소)
+      const trimmed = trimTrailingSilence(audio, 16000, this.ep.threshold, 350);
+      const long = trimmed.length > 16000 * WAKE_PREFIX_SEC;
+      const probe = long ? trimmed.subarray(0, 16000 * WAKE_PREFIX_SEC) : trimmed;
+      const r = await this.api.stt(encodeWav({ sampleRate: 16000, samples: probe }), 'wake');
       if (r.wake.found && this.state === 'standby') {
         this.emit('transcript', { ...r, final: true });
-        await this.wake(r.wake.rest);
+        if (long) {
+          // "자비스, 오늘 날씨 알려줘"를 한 번에 말한 경우: 전체 말을 다시 정확히 인식해서 처리
+          this.queuedAudio = audio;
+          await this.wake('');
+        } else {
+          await this.wake(r.wake.rest);
+        }
       } else {
         this.queuedAudio = null; // 호출이 아니었으면 이어진 말도 버림
       }

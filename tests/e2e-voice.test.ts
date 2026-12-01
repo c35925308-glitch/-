@@ -57,6 +57,8 @@ describe.skipIf(!ready || !hasEspeak)('E2E: iPhone 화면에서 실제 음성 �
     build([sil(1.5), say('자비스'), sil(9), say('안녕하세요'), sil(25)], 'mic.wav');
     // "자비스" 직후 1.2초 만에 바로 이어서 질문 (호출어 확인 중에 한 말도 놓치지 않아야 함)
     build([sil(1.5), say('자비스'), sil(1.2), say('안녕하세요'), sil(40)], 'mic-quick.wav');
+    // "자비스"와 질문을 쉬지 않고 한 숨에 (2.5초 넘는 한 덩어리: 호출어 확인은 앞부분만, 처리는 전체로)
+    build([sil(1.5), say('자비스 안녕하세요 안녕하세요'), sil(40)], 'mic-breath.wav');
   }, 120000);
 
   afterAll(async () => { await srv?.close(); ollama?.close(); rmSync(dir, { recursive: true, force: true }); });
@@ -113,11 +115,11 @@ describe.skipIf(!ready || !hasEspeak)('E2E: iPhone 화면에서 실제 음성 �
     }
   }, 240000);
 
-  it('"자비스" 직후 바로 이어서 말해도 질문을 놓치지 않는다', async () => {
+  const runQuick = async (micFile: string, expected = /안녕/) => {
     const { chromium } = await import('playwright-core');
     const browser = await chromium.launch({
       executablePath: CHROME,
-      args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', `--use-file-for-fake-audio-capture=${join(dir, 'mic-quick.wav')}`, '--autoplay-policy=no-user-gesture-required'],
+      args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', `--use-file-for-fake-audio-capture=${join(dir, micFile)}`, '--autoplay-policy=no-user-gesture-required'],
     });
     const ctx = await browser.newContext({ ignoreHTTPSErrors: true, permissions: ['microphone'], viewport: { width: 430, height: 932 } });
     const page = await ctx.newPage();
@@ -133,12 +135,15 @@ describe.skipIf(!ready || !hasEspeak)('E2E: iPhone 화면에서 실제 음성 �
         for (const ev of ['state', 'transcript', 'error', 'ignored', 'user-text', 'user-speaking']) w.__jarvis.on(ev, (p: any) => w.__trace.push(`${(performance.now() / 1000).toFixed(1)}s ${ev}: ${JSON.stringify(p)?.slice(0, 160)}`));
       });
       // 오디오가 한 번 재생되는 동안(약 45초) 안에 질문이 AI에 전달되어야 한다
-      await expect.poll(() => chats.slice(before).some((c) => /안녕/.test(c)), { timeout: 40000, interval: 500 }).toBe(true);
+      await expect.poll(() => chats.slice(before).some((c) => expected.test(c)), { timeout: 40000, interval: 500 }).toBe(true);
       // 진단: 통과해도 음성 인식 시간 기록을 남겨 느린 환경(CI)과 비교할 수 있게 한다
       console.log('음성 인식 기록(통과): ' + JSON.stringify(srv.whisper.recent.map((r) => ({ ms: r.ms, sec: +r.audioSeconds.toFixed(2), text: r.text, waitMs: r.waitMs, load: [r.loadStart, r.loadEnd], restarts: r.restarts }))));
     } catch (err) {
       console.log('엔진 이벤트:\n' + (await page.evaluate(() => ((window as any).__trace ?? []).join('\n')).catch(() => '')) + '\nAI 요청: ' + JSON.stringify(chats.slice(before)) + '\n음성 인식 기록(서버): ' + JSON.stringify(srv.whisper.recent.map((r) => ({ ms: r.ms, sec: +r.audioSeconds.toFixed(2), prompt: r.promptChars, timedOut: r.timedOut, retried: r.retried, text: r.text, waitMs: r.waitMs, load: [r.loadStart, r.loadEnd], restarts: r.restarts }))) + '\n엔진: ' + JSON.stringify({ restarts: srv.whisper.restarts, timeouts: srv.whisper.timeouts, cancelledInFlight: srv.whisper.cancelledInFlight }) + '\nwhisper-server 출력(끝): ' + srv.whisper.serverLog.slice(-800));
       throw err;
     } finally { await browser.close(); }
-  }, 120000);
+  };
+
+  it('"자비스" 직후 바로 이어서 말해도 질문을 놓치지 않는다', () => runQuick('mic-quick.wav'), 120000);
+  it('"자비스 안녕하세요…"를 한 숨에 길게 말해도 질문을 처리한다', () => runQuick('mic-breath.wav', /안.하세요/), 120000); // espeak 음성이라 "안영하세요"로 들릴 수 있음
 });
