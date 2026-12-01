@@ -181,9 +181,19 @@ export class Hologram {
     this.camera.updateProjectionMatrix();
   };
 
+  /** 최근에 실제로 그린 시각 (프레임 제한용) */
+  private lastDraw = 0;
+
   private loop = () => {
     this.raf = requestAnimationFrame(this.loop);
     const now = performance.now();
+    // 화면에 보이지 않으면(작은 로고 모드에서 숨겨진 캔버스, 사라진 홀로그램) 그리지 않는다
+    const hidden = this.canvas.offsetParent === null || (this.target === 0 && this.appearT < 0.01);
+    if (hidden) { (this as any)._last = now; return; }
+    // 대기 중이고 소리가 없으면 초당 30번만 그린다 (음성 인식과 CPU를 나눠 쓰도록, iPhone 배터리 절약)
+    const idle = this.state === 'standby' && Math.max(this.smoothMic, this.smoothOut) < 0.02 && Math.abs(this.target - this.appearT) < 0.01;
+    if (idle && now - this.lastDraw < 32) return;
+    this.lastDraw = now;
     const dt = Math.min(0.05, (now - (this as any)._last || 16) / 1000);
     (this as any)._last = now;
     const t = (now - this.t0) / 1000;
