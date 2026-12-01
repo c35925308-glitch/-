@@ -543,8 +543,10 @@ export async function createJarvisServer(opts: ServerOptions) {
         clients.set(ws, who);
         ws.send(JSON.stringify({ type: 'hello', version: VERSION, principal: who.kind, settings: db.getSettings(), dictionary: db.listDictionary(), history: db.recentHistory(50), profile: db.getProfile(), devices: db.listDevices(), reminders: db.pendingReminders(), memos: db.listMemos(), memories: db.listMemories() }));
         broadcast({ type: 'clients', count: clients.size, devices: [...clients.values()].filter((c) => c.kind === 'device').map((c: any) => c.name) });
-        // 너무 큰 메시지 등 연결 오류: 처리하지 않으면 서버 전체가 멈출 수 있어 그 연결만 끊는다
-        ws.on('error', () => ws.terminate());
+        // 너무 큰 메시지 등 연결 오류: 처리하지 않으면 서버 전체가 멈출 수 있다.
+        // ws 라이브러리가 알맞은 종료 코드(예: 1009)를 보내고 그 연결만 닫으므로 여기서는 오류만 받아 둔다
+        // (바로 terminate하면 Windows에서 종료 코드가 전달되기 전에 연결이 끊김)
+        ws.on('error', () => {});
         let alive = true;
         ws.on('pong', () => { alive = true; });
         const ping = setInterval(() => { if (!alive) return ws.terminate(); alive = false; ws.ping(); }, 15000);

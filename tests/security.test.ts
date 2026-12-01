@@ -113,6 +113,9 @@ describe('로컬 서버: 요청 크기 제한', () => {
       ws.on('close', (code) => r(code));
     });
     expect(closed).toBe(1009); // Message too big
+    // 서버는 계속 동작
+    expect((await raw(port(), '/api/ping')).status).toBe(200);
+    expect(await wsOpen(srv.desktopUrl.replace('http', 'ws') + '/ws?token=' + srv.desktopToken)).toBe('열림');
   });
 });
 
