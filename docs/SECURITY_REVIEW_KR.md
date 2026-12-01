@@ -87,10 +87,37 @@
 | `ws` (메모리 노출, 작은 조각 DoS) | 예 (WebSocket 서버) | **업데이트** (`npm audit fix`) |
 | `node-forge` | 예 (iPhone 인증서) | **업데이트** |
 | `electron` 33 (지원 종료, 여러 취약점) | 예 | **33 → 45.5.0 업데이트**. Linux 가상 화면 실행 시험(위젯·제어판·마이크·호출어·홀로그램) 통과. Windows EXE는 CI에서 확인 |
-| `electron-builder`, `tar`, `node-gyp` 등 | 아니오 (EXE 만들 때만) | 남김 – 주 버전 변경 필요. 빌드 PC에서 신뢰할 수 없는 압축 파일을 다룰 때만 위험 |
-| `vite`, `vitest`, `esbuild`, `tinypool` | 아니오 (개발·테스트용 개발 서버) | 남김 – 주 버전 변경 필요. 자비스는 vite 개발 서버를 쓰지 않음 |
+| `electron-builder`, `tar`, `node-gyp` 등 | 아니오 (EXE 만들 때만) | 프롬프트 13에서 업데이트 (아래) |
+| `vite`, `vitest`, `esbuild`, `tinypool` | 아니오 (개발·테스트용) | 프롬프트 13에서 업데이트 (아래) |
 
-남은 22건은 모두 빌드·테스트 도구입니다 (critical 3: `tar`, `vitest`, `tinypool`).
+### 빌드 도구 업데이트 (프롬프트 13)
+
+**업데이트 전**: 22건 (critical 3: `tar`, `vitest`, `tinypool` / high 12 / moderate 7) – 모두 빌드·테스트 도구
+
+도구별로 커밋을 나눠 문제가 생기면 그 커밋만 되돌릴 수 있게 했습니다.
+
+| 도구 | 전 → 후 | 확인 |
+|---|---|---|
+| esbuild | 0.24 → 0.28 | 빌드, 비교 스크립트(tts-compare, bench-wake), 서버·보안·데이터 테스트 |
+| vite / @vitejs/plugin-react | 5 → 8 / 4 → 6 | 설정 파일을 `.mts`로 바꿈. 화면 빌드 결과 크기 같음, Electron 실행 시험 9/9 |
+| vitest | 2 → 5 | 전체 테스트 211개 통과, 파일을 하나씩 실행하는 설정 유지(시간 같음) |
+| @types/node | 22.10 → 22.20 | vite 8 요구 사항 |
+| electron-builder | 25 → 26 | 로컬 Windows 빌드(폴더·포터블·zip) 성공, 아이콘·버전 정보 적용, CI에서 EXE 실행 시험 |
+| minimatch (electron-builder 안) | 10.2.6 / 9.0.9 → 11.0.10 | electron-builder 최신판도 취약 버전을 써서 `overrides`로 **취약 범위(>=7.0.0 <11.0.1)만** 교체. 3.x/5.x를 쓰는 다른 부품은 그대로. 교체 전후 앱 내용(app.asar 목록) 동일 |
+
+**업데이트 후**: **0건**
+
+| 비교 | 전 | 후 |
+|---|---|---|
+| 화면 빌드 시간 (vite) | 2.7초 | 1.1초 |
+| 빌드 결과 크기 (renderer / main / server) | 1640 / 1084 / 1064KB | 같음 |
+| 전체 테스트 시간 | 221초 | 221초 |
+| 시작 시간 (Linux 가상 화면, 위젯 준비) | 0.45~0.50초 | 0.47~0.59초 (차이 없음 수준) |
+| 포터블 EXE | 107.8MB | 113.1MB (+5.3MB) |
+| zip | 155.0MB | 155.0MB |
+| 압축 푼 폴더 | 89개 파일 | 90개 (`resources/elevate.exe` 추가, electron-builder 26 기본 포함) |
+
+시작 시간은 이제 실행 시험 결과에 함께 기록되고("시작 시간: 위젯 준비 …ms"), Windows CI는 EXE·zip 크기를 출력합니다.
 
 ## 7. 확인하지 못한 것
 
