@@ -18,7 +18,10 @@
     "start": "npm run build && electron .",
     "server": "node dist/server.cjs",
     "dist:win": "npm run build && electron-builder --win --x64 --publish never",
-    "tts:compare": "node scripts/tts-compare.mjs"
+    "tts:compare": "node scripts/tts-compare.mjs",
+    "build:shorts": "node -e \"require('esbuild').build({entryPoints:['src/shorts/cli.ts'],outfile:'dist/shorts.cjs',bundle:true,platform:'node',target:'node20',format:'cjs'})\"",
+    "shorts": "npm run build:shorts && node dist/shorts.cjs",
+    "shorts:sample": "node scripts/shorts-sample.mjs"
   },
   "build": {
     "appId": "ai.astra.jarvis",

@@ -242,7 +242,41 @@ src/shared/   한국어 처리(korean.ts), 음성 명령, VAD(10초 대기), WAV
 src/server/   로컬 서버: SQLite(sql.js), whisper.cpp, Ollama, TTS, HTTPS 인증서, QR 연결, WebSocket
 src/main/     Electron: 위젯/홀로그램 창, 트레이, 단축키, 자동 실행, 배경화면, 보안 IPC
 src/renderer/ 음성 엔진(AudioWorklet), Three.js 홀로그램, PC 제어판(React), iPhone PWA
+src/shorts/   드라마 쇼츠 자동 제작 (분석·구성·자막·렌더링·검사)
 scripts/      자산 생성, 빌드, Windows 설치/테스트 PowerShell
 tests/        자동 테스트
 ```
 기술: Node.js · TypeScript · Electron · React · Three.js/WebGL · SVG · SQLite(sql.js) · PWA · WebSocket · Web Audio API · AudioWorklet · whisper.cpp · Ollama · Windows SAPI 한국어 TTS
+
+## 10. 드라마 쇼츠 자동 제작 (ASTRA DRAMA SHORTS AI – CINEMATIC PRO)
+원본 드라마 영상 하나로 60초 세로 쇼츠(9:16, 1080×1920, 30fps)와 16:9 유튜브 영상, 업로드 자료까지 만듭니다. Python 없이 Node.js·TypeScript·FFmpeg·whisper.cpp·Ollama·무료 한국어 TTS만 씁니다.
+
+**사용법 (Windows)**: 원본 영상 파일을 `MAKE_DRAMA_SHORTS.bat` 위에 끌어다 놓기. 또는
+```
+MAKE_DRAMA_SHORTS.bat "D:\드라마\3화.mp4" --rights licensed --credit "작품명 3화 / 방송사"
+```
+처음 한 번 FFmpeg가 필요합니다 (`winget install -e --id Gyan.FFmpeg`, 배치 파일이 물어봅니다). whisper.cpp와 모델은 자비스 설치 때 받은 것을 그대로 씁니다.
+
+**처리 순서**: 영상 분석(장면 전환·소리 크기·무음·whisper 대사 인식) → 하이라이트 점수(감정이 터지는 대사, 질문, 갈등 단어, 목소리 크기, 빠른 컷) → 후킹(가장 강렬한 실제 대사 1줄을 맨 앞에) → 이야기 구성(사건의 시작 → 갈등 → 긴장감 상승 → 핵심 하이라이트 → 여운, **원본 시간 순서 유지**) → 남성 중저음 내레이션 → 대사/내레이션 분리 자막 → 장면 전환(구간이 바뀔 때만 0.25초 디졸브, 나머지는 J컷/L컷) → 직접 합성한 저음 배경음악·효과음 2회, 대사 나올 때 자동 감소 → 렌더링 → 업로드 자료 → 검사
+
+**9:16 화면 배치**: 가로 원본은 가운데에 크게(양옆 6%만 잘림), 위아래는 같은 장면을 흐리게 채웁니다. 내레이션 자막은 위쪽, 대사 자막은 원본 화면 바로 아래에 있어 **얼굴을 가리지 않고** 쇼츠 화면의 버튼·제목 영역도 피합니다.
+
+**결과 폴더** (`deliverables\shorts_<파일이름>\`): shorts_9x16.mp4, youtube_16x9.mp4, narration.wav, subtitles.srt, subtitles.ass, timeline.json, highlight_clips\, thumbnail.jpg(+후보 3장), youtube_titles.txt(제목 5개·추천 1개·후킹 문구 5개·썸네일 문구 3개), description.txt, hashtags.txt(15), search_tags.txt(20), pinned_comments.txt(3), copyright_check.txt, capcut_guide.txt, qa_report.txt, transcript.srt, narration_script.json, ASTRA_DRAMA_PROJECT.zip
+
+**다듬어서 다시 만들기**
+- 대사 인식이 틀렸으면 `transcript.srt`의 글자만 고쳐 `--dialogue-srt transcript.srt`
+- 내레이션 문장을 바꾸려면 `narration_script.json`을 고쳐 `--script narration_script.json`
+- 더 자연스러운 목소리: CapCut의 한국어 남성 TTS나 직접 녹음한 setup/conflict/rising/climax/ending.wav를 `--narration-dir 폴더`로
+- 배경음악을 바꾸려면 `--bgm 음악.mp3 --bgm-license "출처/라이선스"` (사용 권한이 확인된 음원만)
+
+**자동 검사 (qa_report.txt)**: 전체 디코딩(재생), 해상도·30fps·길이, 소리 크기(-14 LUFS)·피크, 1.5초 이상 무음, 내레이션-대사 겹침, **자막-음성 싱크**(원본 대사 소리를 완성 영상 안에서 찾아 ms 단위로 측정), 완성 영상 재인식 내용 일치(참고)
+
+**정직한 한계**
+- Ollama가 없으면 내레이션·제목은 원본 대사를 인용한 기본 문장입니다 (내용에 맞는 해설은 Ollama 실행 또는 narration_script.json 수정). AI 문장도 원본에 없는 인용이 있으면 버립니다.
+- Windows 기본 한국어 음성은 여성(Heami)뿐이라 피치를 낮춰 중저음을 만듭니다. 자연스러운 남성 목소리는 위의 `--narration-dir` 방법을 권합니다.
+- 얼굴 위치를 직접 찾는 기능은 없습니다 (무료 Node/FFmpeg 환경에 얼굴 인식이 없음). 대신 원본 화면을 거의 다 보여주는 배치로 얼굴이 잘리지 않게 했습니다.
+- 맞춤법은 띄어쓰기·문장부호와 확실한 오류(되요→돼요 등)만 고칩니다.
+- CapCut 프로젝트 파일 형식은 공개되어 있지 않아 만들지 않고, 번호 붙인 클립과 capcut_guide.txt를 줍니다.
+- 저작권은 자동으로 확인할 수 없습니다. `--rights`로 밝힌 내용과 점검 목록이 copyright_check.txt에 남습니다. 조회수는 보장하지 않습니다.
+
+시험용 원본 만들기(저작권 없는 자체 제작 영상): `npm run shorts:sample` → `deliverables\sample\sample_drama.mp4`
