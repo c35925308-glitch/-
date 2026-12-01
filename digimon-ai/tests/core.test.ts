@@ -40,6 +40,9 @@ describe('OCR 문자열 해석', () => {
     expect(parseTarget('Lv.46 테스트몬')).toEqual({ name: '테스트몬', level: 46 });
     expect(parsePotionCount('x87')).toBe(87);
     expect(parseItemLines('[희귀 칩셋] 을 획득했습니다\n경험치 1,234 획득\n획득: 회복 물약 x3')).toEqual(['희귀 칩셋', '회복 물약']);
+    // OCR 오인식: "획득" → "획톡"/"획둑"
+    expect(parseItemLines('[희귀 테스트 칩셋] 을 획톡했습니다\n[강화석] 을 획둑했습니다')).toEqual(['희귀 테스트 칩셋', '강화석']);
+    expect(parseItemLines('경험치 1,234 획톡')).toEqual([]);
     expect(parseExpGainLines('경험치 1,234 획득\nEXP +500')).toEqual([1234, 500]);
     const q = parseQuestLines('고츠몬 처치 (7/10)\n자료 수집 (5/5)');
     expect(q[0]).toMatchObject({ name: '고츠몬 처치', cur: 7, max: 10, done: false });

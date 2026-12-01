@@ -151,6 +151,7 @@ export class Vision {
       } else { snap.target = prev?.target; snap.mapName = prev?.mapName; }
       if (slot === 2 || !prev) {
         const chat = await this.ocr(R('chatLog'), false);
+        if (process.env.DIGIMON_DEBUG_OCR) console.log('[ocr chat]', JSON.stringify(chat));
         fc.chatLog = confidenceOf(chat.text, chat.confidence, true);
         // 같은 줄이 다음 분석에서 또 보이므로 새 줄만 처리 (중복 기록 방지)
         const fresh = chat.text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !this.lastSeenLines.has(l));
