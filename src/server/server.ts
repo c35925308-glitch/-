@@ -144,9 +144,17 @@ export async function createJarvisServer(opts: ServerOptions) {
     return { ok: true, version: VERSION, ai, stt, tts: ttsS, devices: db.listDevices().length, mobile: mobileInfo, time: Date.now() };
   }
 
-  function sttPrompt(): string {
-    const dict = db.listDictionary().filter((d) => d.confirmed);
-    const words = ['자비스', ...dict.map((d) => d.intended), ...db.frequentPhrases(15)];
+  /**
+   * whisper 힌트: 개인 발음 사전 단어와 자주 쓰는 표현.
+   * 호출어("자비스")는 넣지 않는다 — 힌트에 "자비스"가 있으면 "자비스"를 말한 짧은 소리에서
+   * "자비스 자비스 자비스…" 반복 환각이 생겨 느린 PC에서 수십 초 걸렸다 (CI 기록).
+   * 호출어는 힌트 없이도 자모 유사도와 발음 사전으로 찾는다. 호출어 확인(wake)에는 힌트를 쓰지 않는다.
+   */
+  function sttPrompt(mode: string): string {
+    if (mode === 'wake') return '';
+    const wake = new Set(db.getSettings().voice.wakeWords.map((w) => w.replace(/\s/g, '')));
+    const dict = db.listDictionary().filter((d) => d.confirmed && !wake.has(d.intended.replace(/\s/g, '')));
+    const words = [...dict.map((d) => d.intended), ...db.frequentPhrases(15)];
     return [...new Set(words)].join(', ');
   }
 
@@ -352,7 +360,7 @@ export async function createJarvisServer(opts: ServerOptions) {
       // 화면이 닫히거나 연결이 끊기면 인식 차례가 와도 건너뛴다
       const ac = new AbortController();
       res.on('close', () => { if (!res.writableEnded) ac.abort(); });
-      try { raw = await whisper.transcribe(wav, sttPrompt(), audio.samples.length / 16000, ac.signal); } catch (e: any) {
+      try { raw = await whisper.transcribe(wav, sttPrompt(mode), audio.samples.length / 16000, ac.signal); } catch (e: any) {
         if (ac.signal.aborted) { res.destroy(); return; }
         return send(res, 503, { error: e.message });
       }
