@@ -51,7 +51,15 @@ export class JarvisApi {
   addDictionary(heard: string, intended: string) { return this.json<DictEntry>('/api/dictionary', { method: 'POST', body: JSON.stringify({ heard, intended }) }); }
   deleteDictionary(id: number) { return this.json(`/api/dictionary/${id}`, { method: 'DELETE' }); }
   history(limit = 100) { return this.json<any[]>(`/api/history?limit=${limit}`); }
-  clearHistory() { return this.json('/api/history', { method: 'DELETE' }); }
+  clearHistory(opts: { backups?: boolean; confirm?: boolean } = {}) { return this.json<{ ok: boolean; backups: { files: number; removed: number } | null }>('/api/history', { method: 'DELETE', body: JSON.stringify(opts) }); }
+  // ----- 내 데이터 (PC 전용) -----
+  dataSummary() { return this.json<any>('/api/data/summary'); }
+  backupPreview(keep: number) { return this.json<{ files: string[] }>('/api/data/backups/preview?keep=' + keep); }
+  setBackupKeep(keep: number, confirm: boolean) { return this.json<{ keep: number; deleted: string[] }>('/api/data/backups/keep', { method: 'POST', body: JSON.stringify({ keep, confirm }) }); }
+  async exportData(recordings: boolean): Promise<Blob> { return (await this.req('/api/data/export' + (recordings ? '?recordings=1' : ''))).blob(); }
+  importPreview(text: string) { return this.json<any>('/api/data/import/preview', { method: 'POST', body: text }); }
+  importData(text: string, mode: 'merge' | 'replace', recordings: boolean) { return this.json<any>(`/api/data/import?mode=${mode}&confirm=1${recordings ? '&recordings=1' : ''}`, { method: 'POST', body: text }); }
+  resetAllData(confirm: string, recordings: boolean) { return this.json<{ backup: string; recordings: number }>('/api/data/reset', { method: 'POST', body: JSON.stringify({ confirm, recordings }) }); }
   profile() { return this.json<Record<string, any>>('/api/profile'); }
   saveProfile(p: Record<string, any>) { return this.json('/api/profile', { method: 'POST', body: JSON.stringify(p) }); }
   recognitions() { return this.json<any[]>('/api/recognitions'); }

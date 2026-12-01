@@ -60,6 +60,8 @@ export class WhisperEngine {
 
   /** whisper-server를 백그라운드에서 실행 (모델을 메모리에 유지하여 빠르게 인식) */
   async ensureRunning(): Promise<void> {
+    if (this.disposed) throw new Error('음성 인식 엔진이 중지되었습니다');
+    const gen = this.gen;
     if (await this.ping()) return;
     if (!this.opts.autoStart) throw new Error('음성 인식 엔진이 실행되고 있지 않습니다');
     if (this.starting) return this.starting;
@@ -70,6 +72,8 @@ export class WhisperEngine {
       const u = new URL(this.opts.url);
       const args = ['-m', model, '--host', '127.0.0.1', '--port', u.port || '8178', '-l', 'ko', '-nt', '-t', String(this.opts.threads ?? 4)];
       this.runningModel = this.opts.model;
+      // 준비하는 동안 stop()/dispose()가 불렸으면 프로세스를 만들지 않는다 (만들면 아무도 끄지 않아 남음)
+      if (this.disposed || this.gen !== gen) throw new Error('음성 인식 엔진이 중지되었습니다');
       const proc = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
       this.proc = proc;
       let errBuf = '';
@@ -240,5 +244,10 @@ export class WhisperEngine {
     return dl;
   }
 
-  stop() { this.proc?.kill(); this.proc = null; this.runningModel = null; }
+  /** 지금 엔진을 끈다 (다시 시작할 수 있음). 시작 준비 중이었다면 그 시작도 취소 */
+  stop() { this.gen++; this.proc?.kill(); this.proc = null; this.runningModel = null; }
+  /** 프로그램 종료: 끄고 다시 켜지지 않게 한다 */
+  dispose() { this.disposed = true; this.stop(); }
+  private gen = 0;
+  private disposed = false;
 }

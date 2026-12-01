@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "mode": "levelup",
+  "targetLevel": 99,
+  "features": {
+    "vision": true,
+    "levelup": true,
+    "hunt": true,
+    "skill": true,
+    "loot": true,
+    "potion": true,
+    "training": true,
+    "quest": true,
+    "dungeon": true,
+    "inventory": true,
+    "daily": true,
+    "connection": true,
+    "voiceAlerts": true,
+    "voiceCommands": false,
+    "ollama": false
+  },
+  "game": {
+    "processNames": ["GDMO.exe", "DMO.exe", "DigimonMasters.exe", "DigimonMastersOnline.exe"],
+    "windowTitleKeywords": ["Digimon Masters", "디지몬 마스터즈", "DMO", "GDMO"],
+    "launcherPath": "",
+    "closeGameOnScheduledStop": false
+  },
+  "capture": { "intervalMs": 1500, "maxWidth": 1920 },
+  "roi": {
+    "tamerLevel": { "x": 0.005, "y": 0.012, "w": 0.04, "h": 0.03 },
+    "digimonLevel": { "x": 0.005, "y": 0.1, "w": 0.04, "h": 0.03 },
+    "hpBar": { "x": 0.055, "y": 0.105, "w": 0.13, "h": 0.012 },
+    "dsBar": { "x": 0.055, "y": 0.12, "w": 0.13, "h": 0.012 },
+    "expBar": { "x": 0.0, "y": 0.985, "w": 1.0, "h": 0.01 },
+    "hpText": { "x": 0.055, "y": 0.1, "w": 0.13, "h": 0.02 },
+    "dsText": { "x": 0.055, "y": 0.117, "w": 0.13, "h": 0.02 },
+    "expText": { "x": 0.42, "y": 0.96, "w": 0.16, "h": 0.024 },
+    "target": { "x": 0.38, "y": 0.01, "w": 0.24, "h": 0.04 },
+    "mapName": { "x": 0.85, "y": 0.0, "w": 0.15, "h": 0.03 },
+    "minimap": { "x": 0.85, "y": 0.03, "w": 0.15, "h": 0.2 },
+    "potion": { "x": 0.3, "y": 0.92, "w": 0.4, "h": 0.04 },
+    "chatLog": { "x": 0.0, "y": 0.7, "w": 0.3, "h": 0.22 },
+    "quest": { "x": 0.8, "y": 0.3, "w": 0.2, "h": 0.25 },
+    "skillBar": { "x": 0.3, "y": 0.88, "w": 0.4, "h": 0.05 },
+    "dialog": { "x": 0.3, "y": 0.35, "w": 0.4, "h": 0.3 }
+  },
+  "gauges": {
+    "hp": { "r": 220, "g": 40, "b": 40, "tolerance": 90 },
+    "ds": { "r": 40, "g": 110, "b": 230, "tolerance": 90 },
+    "exp": { "r": 230, "g": 200, "b": 40, "tolerance": 90 }
+  },
+  "safety": {
+    "hpAlertRatio": 0.5,
+    "hpDangerRatio": 0.25,
+    "potionLowCount": 20,
+    "minConfidence": 0.45,
+    "reanalyzeTries": 3,
+    "maxConsecutiveErrors": 5,
+    "emergencyHotkey": "CommandOrControl+Shift+F12",
+    "pauseOnUnknownScreen": true
+  },
+  "ollama": { "url": "http://127.0.0.1:11434", "model": "qwen2.5:7b", "timeoutMs": 20000 },
+  "voice": {
+    "ttsEnabled": true,
+    "ttsRate": 1.0,
+    "whisperUrl": "http://127.0.0.1:8178",
+    "whisperBin": "",
+    "whisperModel": ""
+  },
+  "daily": { "resetHour": 0 },
+  "schedule": { "stopAt": null },
+  "rareItemKeywords": ["희귀", "전설", "레어", "유니크", "디지코어", "진화", "X-항체", "칩셋", "Rare", "Legend"],
+  "protectedItemKeywords": ["진화", "디지코어", "X-항체", "부화", "알", "캐시", "귀속", "칩셋"],
+  "officialAutomation": {
+    "verifiedFeatures": [],
+    "note": "게임 운영정책에서 허용이 확인된 자동화 기능만 이 목록에 추가하세요. 목록이 비어 있으면 프로그램은 게임에 어떤 입력도 보내지 않고 분석·추천·알림만 합니다."
+  }
+}
