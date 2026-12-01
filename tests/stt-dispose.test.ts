@@ -1,7 +1,7 @@
 // 음성 인식 엔진 정리: 시작 준비 중에 서버를 닫아도 whisper-server 프로세스가 남지 않아야 함
 // (남으면 테스트·재시작마다 수백 MB씩 메모리를 차지하다가 다른 엔진이 강제 종료됨 – CI 기록)
 import { describe, it, expect } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -63,6 +63,47 @@ describe.skipIf(process.platform === 'win32')('음성 인식 엔진 정리', () 
     }
     await new Promise((r) => setTimeout(r, 2000));
     expect(alive(dir)).toBe(0);
+    rmSync(dir, { recursive: true, force: true });
+  }, 30000);
+});
+
+describe.skipIf(process.platform === 'win32')('시작 중 외부에서 꺼짐', () => {
+  /** 가짜 whisper-server (Node): 처음 실행은 스스로 신호로 죽고, 다음부터는 정상 응답 */
+  const setupFlaky = (mode: 'signal-once' | 'exit-code') => {
+    const dir = mkdtempSync(join(tmpdir(), 'jarvis-flaky-'));
+    const tools = join(dir, 'tools', 'whisper');
+    mkdirSync(tools, { recursive: true });
+    mkdirSync(join(dir, 'models'));
+    writeFileSync(join(dir, 'models', 'ggml-small.bin'), 'x');
+    const count = join(dir, 'count');
+    writeFileSync(join(tools, 'whisper-server'), `#!${process.execPath}
+const fs = require('fs'); const n = fs.existsSync(${JSON.stringify(count)}) ? Number(fs.readFileSync(${JSON.stringify(count)}, 'utf8')) : 0;
+fs.writeFileSync(${JSON.stringify(count)}, String(n + 1));
+if (${JSON.stringify(mode)} === 'exit-code') { console.error('model load failed'); process.exit(1); }
+if (n === 0) process.kill(process.pid, 'SIGKILL');
+const port = Number(process.argv[process.argv.indexOf('--port') + 1]);
+require('http').createServer((q, s) => s.end('ok')).listen(port, '127.0.0.1');
+setTimeout(() => process.exit(0), 20000);
+`);
+    chmodSync(join(tools, 'whisper-server'), 0o755);
+    return { dir, count };
+  };
+  it('신호로 꺼지면 한 번 다시 시도해서 시작, 오류 내용에 신호 이름과 남은 메모리 기록', async () => {
+    const { dir, count } = setupFlaky('signal-once');
+    const eng = new WhisperEngine({ url: 'http://127.0.0.1:18993', toolsDir: join(dir, 'tools'), modelsDir: join(dir, 'models'), model: 'ggml-small.bin', autoStart: true });
+    await eng.ensureRunning();
+    expect(readFileSync(count, 'utf8')).toBe('2');
+    expect(eng.startRetries).toBe(1);
+    expect(eng.lastError).toMatch(/신호 SIGKILL, 남은 메모리 \d+MB/);
+    eng.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  }, 30000);
+  it('오류 코드로 끝나면(모델 손상 등) 다시 시도하지 않고 원인을 알려 줌', async () => {
+    const { dir, count } = setupFlaky('exit-code');
+    const eng = new WhisperEngine({ url: 'http://127.0.0.1:18994', toolsDir: join(dir, 'tools'), modelsDir: join(dir, 'models'), model: 'ggml-small.bin', autoStart: true });
+    await expect(eng.ensureRunning()).rejects.toThrow(/code 1.*model load failed/);
+    expect(readFileSync(count, 'utf8')).toBe('1');
+    eng.dispose();
     rmSync(dir, { recursive: true, force: true });
   }, 30000);
 });
