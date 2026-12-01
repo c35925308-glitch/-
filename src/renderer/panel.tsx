@@ -9,7 +9,7 @@ import { DEFAULT_SETTINGS, type AllSettings, type VoiceSettings } from '../share
 import { GUIDE_TEXT } from '../shared/a11y';
 import type { DictEntry } from '../shared/korean';
 import {
-  useToast, Modal, VoiceControls, ThemeControls, DictionaryDialog, RecognitionTestDialog, EnrollDialog,
+  useToast, Modal, VoiceControls, ClearHistoryDialog, DataDialog, ThemeControls, DictionaryDialog, RecognitionTestDialog, EnrollDialog,
   PronunciationTuneDialog, HistoryView, TextAsk, Slider, Toggle, Seg, ModelPanel, AssistantCard, MemoryCard, useA11yTheme,
 } from './ui/components';
 
@@ -18,7 +18,7 @@ const css = document.createElement('style');
 css.textContent = LOGO_CSS;
 document.head.appendChild(css);
 
-type Dialog = null | 'dict' | 'test' | 'enroll' | 'tune' | 'qr' | 'reset' | 'devices';
+type Dialog = null | 'dict' | 'test' | 'enroll' | 'tune' | 'qr' | 'reset' | 'devices' | 'clear' | 'data';
 
 function App() {
   const api = useMemo(() => new JarvisApi(), []);
@@ -215,6 +215,7 @@ function App() {
           <button className="big" onClick={() => api.sync().then(() => toast.show('모든 기기에 설정을 동기화했습니다'), (e) => toast.show(e.message))}>🔄 설정 동기화</button>
           <button className="big" onClick={() => api.saveSettings(s as any).then(() => toast.show('설정을 저장했습니다 (SQLite + 설정 파일)'), (e) => toast.show(e.message))}>💾 설정 저장</button>
           <button className="big" onClick={() => setDialog('reset')}>♻ 기본 설정 복원</button>
+          <button className="big" onClick={() => setDialog('data')}>📁 내 데이터</button>
         </div>
         <div className="row">
           <label>외부 접속 VPN 주소</label>
@@ -231,7 +232,7 @@ function App() {
       <div className="card">
         <div className="row" style={{ justifyContent: 'space-between', marginTop: 0 }}>
           <h2 style={{ margin: 0 }}>대화 기록</h2>
-          <button className="small" onClick={() => api.clearHistory().catch((e) => toast.show(e.message))}>기록 지우기</button>
+          <button className="small" onClick={() => setDialog('clear')}>기록 지우기</button>
         </div>
         <HistoryView items={history} />
       </div>
@@ -272,6 +273,8 @@ function App() {
           <button className="big danger" style={{ width: '100%' }} onClick={() => api.resetSettings().then((n) => { setS(n); setDialog(null); toast.show('기본 설정으로 복원했습니다'); })}>복원하기</button>
         </Modal>
       )}
+      {dialog === 'clear' && <ClearHistoryDialog api={api} count={history.length} desktop onClose={() => setDialog(null)} toast={toast.show} />}
+      {dialog === 'data' && <DataDialog api={api} onClose={() => setDialog(null)} toast={toast.show} />}
       {toast.node}
     </div>
   );
