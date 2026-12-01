@@ -1,0 +1,18 @@
+{
+  "appId": "ai.astra.dramastudio",
+  "productName": "ASTRA DRAMA STUDIO",
+  "executableName": "ASTRA_DRAMA_STUDIO",
+  "extraMetadata": { "name": "astra-drama-studio", "productName": "ASTRA DRAMA STUDIO", "version": "8.0.0", "main": "dist-studio/main.cjs", "description": "ASTRA DRAMA STUDIO 8.0 - 드라마 영상 자동 제작" },
+  "files": ["dist-studio/**/*", "package.json"],
+  "directories": { "output": "release-studio" },
+  "asar": true,
+  "win": {
+    "icon": "assets/studio/STUDIO_ICON.ico",
+    "target": [{ "target": "dir", "arch": ["x64"] }, { "target": "portable", "arch": ["x64"] }],
+    "requestedExecutionLevel": "asInvoker",
+    "signAndEditExecutable": false,
+    "artifactName": "ASTRA_DRAMA_STUDIO_win_x64.${ext}"
+  },
+  "portable": { "artifactName": "ASTRA_DRAMA_STUDIO.exe" },
+  "linux": { "target": ["dir"] }
+}

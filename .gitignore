@@ -9,3 +9,5 @@ models/
 backup/
 deliverables/
 tts-compare/
+dist-studio
+release-studio

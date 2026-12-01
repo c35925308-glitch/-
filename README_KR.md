@@ -257,6 +257,9 @@ tests/        자동 테스트
 기술: Node.js · TypeScript · Electron · React · Three.js/WebGL · SVG · SQLite(sql.js) · PWA · WebSocket · Web Audio API · AudioWorklet · whisper.cpp · Ollama · Windows SAPI 한국어 TTS
 
 ## 10. 드라마 쇼츠 자동 제작 (ASTRA DRAMA SHORTS AI – CINEMATIC PRO)
+
+> 화면이 있는 독립 프로그램 **ASTRA DRAMA STUDIO 8.0**은 [docs/DRAMA_STUDIO_KR.md](docs/DRAMA_STUDIO_KR.md)를 보세요 (INSTALL_DRAMA_STUDIO.bat → 바탕화면 아이콘).
+
 원본 드라마 영상 하나로 60초 세로 쇼츠(9:16, 1080×1920, 30fps)와 16:9 유튜브 영상, 업로드 자료까지 만듭니다. Python 없이 Node.js·TypeScript·FFmpeg·whisper.cpp·Ollama·무료 한국어 TTS만 씁니다.
 
 **사용법 (Windows)**: 원본 영상 파일을 `MAKE_DRAMA_SHORTS.bat` 위에 끌어다 놓기. 또는

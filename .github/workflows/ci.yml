@@ -32,7 +32,7 @@ jobs:
       - name: 라이브러리 설치
         run: npm ci
       - name: 음성 합성(espeak-ng), 가상 화면
-        run: sudo apt-get update && sudo apt-get install -y espeak-ng xvfb
+        run: sudo apt-get update && sudo apt-get install -y espeak-ng xvfb ffmpeg
       - name: whisper.cpp 캐시
         id: whisper-cache
         uses: actions/cache@v4
@@ -80,6 +80,11 @@ jobs:
           JARVIS_SMOKE_DELAY: '10000'
           WHISPER_SERVER_BIN: /home/runner/whisper/build/bin/whisper-server
           WHISPER_MODEL: /home/runner/whisper/models/${{ env.WHISPER_TEST_MODEL }}
+      - name: ASTRA DRAMA STUDIO 실제 제작 시험 (Electron, 시험용 자체 제작 영상)
+        run: |
+          npm run studio:build
+          node scripts/shorts-sample.mjs /tmp/studio/sample_drama.mp4
+          xvfb-run -a -s "-screen 0 1920x1080x24" node scripts/studio-e2e.mjs /tmp/studio/sample_drama.mp4
 
   windows:
     name: Windows - 테스트, PowerShell 검사, EXE 빌드·실행
@@ -113,6 +118,16 @@ jobs:
           $p = Start-Process -FilePath release\win-unpacked\ASTRA_JARVIS.exe -ArgumentList '--smoke-test' -PassThru
           if (-not $p.WaitForExit(120000)) { Stop-Process -Id $p.Id -Force; Write-Host '시간 초과' }
           node scripts/check-smoke.mjs smoke.txt
+      - name: ASTRA_DRAMA_STUDIO.exe 빌드·실행 시험
+        shell: pwsh
+        run: |
+          node scripts/build-studio.mjs
+          npx electron-builder --win dir --x64 --publish never -c electron-builder.studio.json
+          $env:STUDIO_SMOKE = '8000'
+          $p = Start-Process -FilePath release-studio\win-unpacked\ASTRA_DRAMA_STUDIO.exe -PassThru
+          if (-not $p.WaitForExit(90000)) { Stop-Process -Id $p.Id -Force; throw '시간 초과' }
+          if (-not (Test-Path "$env:APPDATA\ASTRA DRAMA STUDIO\studio.sqlite")) { throw '전용 DB가 만들어지지 않음' }
+          'ASTRA DRAMA STUDIO 실행 확인'
       - name: 빌드 크기 기록
         shell: pwsh
         run: |

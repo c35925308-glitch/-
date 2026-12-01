@@ -6,17 +6,27 @@ import { delimiter, join } from 'node:path';
 
 export interface RunResult { code: number; stdout: string; stderr: string }
 
+const running = new Set<import('node:child_process').ChildProcess>();
+/** 실행 중인 외부 도구(FFmpeg, whisper.cpp)를 모두 멈춘다 (제작 중단) */
+export function killAll(): number {
+  const n = running.size;
+  for (const p of running) { try { p.kill(); } catch { /* 이미 종료 */ } }
+  return n;
+}
+
 export function run(cmd: string, args: string[], opts: { cwd?: string; timeoutMs?: number } = {}): Promise<RunResult> {
   return new Promise((resolve, reject) => {
     let p;
     try { p = spawn(cmd, args, { cwd: opts.cwd, windowsHide: true }); } catch (e) { reject(e); return; }
     const out: Buffer[] = [];
     const err: Buffer[] = [];
+    running.add(p);
     const timer = opts.timeoutMs ? setTimeout(() => p.kill(), opts.timeoutMs) : null;
     p.stdout.on('data', (d: Buffer) => out.push(d));
     p.stderr.on('data', (d: Buffer) => { err.push(d); if (err.length > 4000) err.splice(0, 2000); });
-    p.on('error', (e) => { if (timer) clearTimeout(timer); reject(e); });
+    p.on('error', (e) => { running.delete(p); if (timer) clearTimeout(timer); reject(e); });
     p.on('close', (code) => {
+      running.delete(p);
       if (timer) clearTimeout(timer);
       resolve({ code: code ?? -1, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') });
     });
