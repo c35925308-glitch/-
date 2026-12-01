@@ -65,9 +65,11 @@ export function parsePotionCount(text: string): number | undefined {
   return Math.max(...nums);
 }
 
+// "획득"은 OCR에서 "획톡", "획둑", "회득", "휙득" 등으로 자주 잘못 읽히므로 비슷한 글자도 허용
+const GET = '(?:[획휙확회]\\s*[득톡둑특륵득]|얻었|습\\s*[득톡둑])';
 const ITEM_PATTERNS = [
-  /\[?([^\]\n]{2,30})\]?\s*(?:을|를)?\s*(?:획득|얻었습니다|습득)/,
-  /(?:획득|습득)\s*[:：]\s*\[?([^\]\n]{2,30})\]?/,
+  new RegExp('\\[?([^\\]\\n]{2,30})\\]?\\s*(?:을|를|올|률)?\\s*' + GET),
+  new RegExp(GET + '\\s*[:：]\\s*\\[?([^\\]\\n]{2,30})\\]?'),
   /(?:obtained|acquired|you got)\s*:?\s*\[?([^\]\n]{2,30})\]?/i,
 ];
 

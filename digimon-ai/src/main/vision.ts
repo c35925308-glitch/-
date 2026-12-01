@@ -28,6 +28,8 @@ export class Vision {
   initError = '';
   private tick = 0;
   private lastSeenLines = new Set<string>();
+  /** 마지막으로 읽은 채팅 영역 OCR 원문 (진단용) */
+  lastChatText = '';
 
   async init(o: VisionInit): Promise<void> {
     if (o.useOpenCv) {
@@ -151,6 +153,8 @@ export class Vision {
       } else { snap.target = prev?.target; snap.mapName = prev?.mapName; }
       if (slot === 2 || !prev) {
         const chat = await this.ocr(R('chatLog'), false);
+        this.lastChatText = chat.text;
+        if (process.env.DIGIMON_DEBUG_OCR) console.log('[ocr chat]', JSON.stringify(chat));
         fc.chatLog = confidenceOf(chat.text, chat.confidence, true);
         // 같은 줄이 다음 분석에서 또 보이므로 새 줄만 처리 (중복 기록 방지)
         const fresh = chat.text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !this.lastSeenLines.has(l));
@@ -175,8 +179,8 @@ export class Vision {
     // 4) 미니맵 적 표시(빨간 점), 스킬 칸
     snap.minimapEnemyDots = countDots(R('minimap'), { r: 230, g: 30, b: 30, tolerance: 80 });
     snap.skillsReady = skillSlotsReady(R('skillBar'), 8);
-    // 사망 시 화면이 흑백으로 바뀌는 경우: 채도가 매우 낮고 HP 0
-    if (sat < 0.04 && bright > 20 && hpG.ratio === 0 && fc.hpBar! > 0.5) { snap.dead = true; notes.push('흑백 화면 + HP 0 → 사망 추정'); }
+    // 사망 시 화면이 흑백으로 바뀌는 경우: 채도가 매우 낮고 HP 0, 단 하얀 로딩 화면이나 UI를 못 읽은 화면은 제외
+    if (sat < 0.04 && bright > 20 && bright < 200 && hpG.ratio === 0 && fc.hpBar! > 0.5 && (fc.digimonLevel ?? 0) > 0.3) { snap.dead = true; notes.push('흑백 화면 + HP 0 → 사망 추정'); }
 
     // 5) 전체 신뢰도: 핵심 항목(레벨·경험치·HP) 중심
     const core = [fc.digimonLevel ?? 0, Math.max(fc.expText ?? 0, (fc.expBar ?? 0) * 0.8), Math.max(fc.hpText ?? 0, (fc.hpBar ?? 0) * 0.8)];

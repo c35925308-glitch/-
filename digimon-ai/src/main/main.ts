@@ -43,17 +43,53 @@ function cfg(): AppConfig { return useTestScreen ? testScreenConfig(store.config
 
 /** 가상 테스트 화면을 숨은 창에 그려서 캡처 (SAMPLE) */
 async function captureTestScreen(): Promise<{ frame: RgbaImage; image: NativeImage; title: string }> {
+  // 오프스크린 렌더링: 모니터 해상도(예: 1024x768)나 GPU 유무와 관계없이 항상 1280x720 그대로 그린다
   if (!testWin || testWin.isDestroyed()) {
-    testWin = new BrowserWindow({ show: false, width: 1280, height: 720, useContentSize: true, webPreferences: { offscreen: false, sandbox: true } });
+    testWin = new BrowserWindow({
+      show: false, width: 1280, height: 720, useContentSize: true, enableLargerThanScreen: true,
+      webPreferences: { offscreen: true, sandbox: true, zoomFactor: 1 },
+    });
+    testWin.webContents.setFrameRate(10);
   }
-  const html = testScreenHtml(testScreenConfig(store.config), testValues);
-  await testWin.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
-  await new Promise((r) => setTimeout(r, 150));
-  let img = await testWin.webContents.capturePage();
-  const sz = img.getSize();
-  if (sz.width !== 1280) img = img.resize({ width: 1280, height: 720 });
-  const s = img.getSize();
-  return { frame: { width: s.width, height: s.height, data: new Uint8Array(img.toBitmap()), channels: 4, bgr: true }, image: img, title: '[가상 테스트 화면]' };
+  // 창 관리자가 화면 크기로 줄인 경우 다시 1280x720으로
+  const cs = testWin.getContentSize();
+  if (cs[0] !== 1280 || cs[1] !== 720) testWin.setContentSize(1280, 720);
+  const wc = testWin.webContents;
+  let latest: NativeImage | null = null;
+  const onPaint = (_e: unknown, _d: unknown, image: NativeImage) => { if (!image.isEmpty()) latest = image; };
+  wc.on('paint', onPaint);
+  try {
+    const html = testScreenHtml(testScreenConfig(store.config), testValues);
+    await testWin.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
+    // 페이지가 실제로 그려진 뒤(두 번의 애니메이션 프레임) 새로 그린 프레임을 받는다 (최대 3초)
+    await wc.executeJavaScript('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(1))))');
+    // 아직 그려지지 않은 빈(흰) 프레임이면 다시 받는다
+    let img: NativeImage | null = null;
+    const t0 = Date.now();
+    while (Date.now() - t0 < 4000) {
+      latest = null;
+      wc.invalidate();
+      const t1 = Date.now();
+      while (!latest && Date.now() - t1 < 1000) await new Promise((r) => setTimeout(r, 30));
+      const cand = latest as NativeImage | null;
+      if (cand && cand.getSize().width >= 1000 && !isBlank(cand)) { img = cand; break; }
+    }
+    if (!img) img = await wc.capturePage();
+    if (img.getSize().width !== 1280 || img.getSize().height !== 720) img = img.resize({ width: 1280, height: 720 });
+    const s = img.getSize();
+    if (process.env.DIGIMON_DEBUG_TESTSHOT) writeFileSync(process.env.DIGIMON_DEBUG_TESTSHOT, img.toPNG());
+    return { frame: { width: s.width, height: s.height, data: new Uint8Array(img.toBitmap()), channels: 4, bgr: true }, image: img, title: '[가상 테스트 화면]' };
+  } finally {
+    wc.removeListener('paint', onPaint);
+  }
+}
+
+/** 거의 한 가지 색으로만 된 프레임 (렌더링 전 빈 화면) */
+function isBlank(img: NativeImage): boolean {
+  const b = img.toBitmap();
+  let min = 255, max = 0;
+  for (let i = 0; i < b.length; i += 4 * 97) { const v = b[i + 1]; if (v < min) min = v; if (v > max) max = v; }
+  return max - min < 10;
 }
 
 /** 캡처는 한 번에 하나씩 (분석 루프와 보정 화면이 동시에 캡처해도 충돌하지 않도록) */
@@ -273,7 +309,7 @@ async function smokeTest() {
     check('gaugeDs', !!snap.ds && Math.abs(snap.ds.ratio - 0.75) < 0.05, snap.ds);
     check('ocrPotion', snap.potions === DEFAULT_TEST_VALUES.potions, snap.potions);
     check('ocrTarget', !!snap.target && snap.target.level === DEFAULT_TEST_VALUES.targetLevel, snap.target);
-    check('ocrItems', snap.items.some((i) => i.includes('칩셋')), snap.items);
+    check('ocrItems', snap.items.some((i) => i.includes('칩셋')), { items: snap.items, chatOcr: vision.lastChatText });
     check('ocrQuest', snap.questLines.length >= 1, snap.questLines);
     // 엔진 전체 루프 (가상 화면 기준) 2회 + 긴급 정지
     engine.start();
