@@ -684,8 +684,8 @@ export async function createJarvisServer(opts: ServerOptions) {
     db, data, bus, whisper, wakeEngine, wakeStats, tts, desktopToken, desktopUrl, desktopPort, mobileInfo, broadcast,
     async close() {
       clearInterval(scheduler);
-      whisper.stop();
-      wakeEngine.stop();
+      whisper.dispose();
+      wakeEngine.dispose();
       for (const ws of clients.keys()) ws.terminate();
       for (const ac of activeChats) ac.abort();
       // 처리 중인 요청·열어 둔 연결(keep-alive)이 끝나기를 기다리지 않고 닫는다 (기다리면 프로그램이 꺼지지 않고 멈출 수 있음)
