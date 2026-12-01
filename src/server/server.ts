@@ -78,6 +78,20 @@ export async function createJarvisServer(opts: ServerOptions) {
   const toolsDir = opts.toolsDir ?? join(opts.dataDir, 'tools');
   const modelsDir = opts.modelsDir ?? join(opts.dataDir, 'models');
   const whisper = new WhisperEngine({ url: opts.whisperUrl ?? 'http://127.0.0.1:8178', toolsDir, modelsDir, model: settings0.voice.whisperModel, autoStart: true });
+  // 호출어 확인 전용 가벼운 엔진 (base 모델, 주 엔진 포트 + 1). 대기 중 CPU 사용을 줄인다.
+  const WAKE_MODEL = 'ggml-base.bin';
+  const mainUrl = new URL(opts.whisperUrl ?? 'http://127.0.0.1:8178');
+  const wakeEngine = new WhisperEngine({ url: `${mainUrl.protocol}//${mainUrl.hostname}:${Number(mainUrl.port || 8178) + 1}`, toolsDir, modelsDir, model: WAKE_MODEL, autoStart: true, threads: 2 });
+  /** 호출어 확인에 가벼운 엔진을 쓸지: 설정이 auto이고 base 모델이 설치돼 있고, 주 모델이 base가 아닐 때 */
+  const useLightWake = () => db.getSettings().voice.wakeModel === 'auto' && whisper.opts.model !== WAKE_MODEL && existsSync(join(modelsDir, WAKE_MODEL));
+  /** 가벼운 엔진은 걸러내기만 한다: 호출어로 들렸거나 이 점수 이상이면(애매하면) 주 모델로 다시 확인.
+   *  (base 모델은 "서비스", "자전거"를 "자비스"로 잘못 듣는 경우가 있어 가벼운 엔진만으로 깨우지 않음) */
+  const WAKE_CONFIRM_SCORE = 0.5;
+  /** 가벼운 엔진이 짧게 호출어만 들었고 주 모델도 짧고 비슷하게(이 점수 이상) 들었으면 호출로 인정
+   *  (느리고 낮은 "자비스"를 small이 "잘 비쓰"로 듣는 경우. 긴 문장이나 "서비스 센터…"는 인정하지 않음) */
+  const WAKE_AGREE_SCORE = 0.6;
+  const isShort = (t: string) => t.replace(/[\s.,!?~…]/g, '').length <= 6;
+  const wakeStats = { light: 0, confirm: 0, main: 0 };
   const tts = new TtsEngine(opts.ttsPlatform);
   const activeChats = new Set<AbortController>();
   let pairing: { code: string; expires: number; attempts: number } | null = null;
@@ -315,6 +329,7 @@ export async function createJarvisServer(opts: ServerOptions) {
       return send(res, 200, {
         current: whisper.opts.model, running: whisper.runningModel, installed: whisper.installedModels(), catalog: WHISPER_MODELS,
         stats, hardware: hw, recommendation: recommendModel({ ...hw, current: whisper.opts.model, stats }), download: whisper.download,
+        wake: { light: useLightWake(), mode: db.getSettings().voice.wakeModel, installed: existsSync(join(modelsDir, WAKE_MODEL)), model: WAKE_MODEL, stats: wakeStats },
       });
     }
     if (p === '/api/stt/model' && method === 'POST') {
@@ -360,17 +375,40 @@ export async function createJarvisServer(opts: ServerOptions) {
       // 화면이 닫히거나 연결이 끊기면 인식 차례가 와도 건너뛴다
       const ac = new AbortController();
       res.on('close', () => { if (!res.writableEnded) ac.abort(); });
-      try { raw = await whisper.transcribe(wav, sttPrompt(mode), audio.samples.length / 16000, ac.signal); } catch (e: any) {
+      const dict = db.listDictionary();
+      const variants = [...s.voice.wakeWords, ...dict.filter((d) => d.intended.replace(/\s/g, '') === '자비스').map((d) => d.heard)];
+      const seconds = audio.samples.length / 16000;
+      const recognize = async (engine: WhisperEngine) => {
+        const r = await engine.transcribe(wav, sttPrompt(mode), seconds, ac.signal);
+        const p = postProcessTranscript(r, { dictionary: dict, phrases: db.frequentPhrases(), correction: s.voice.pronunciationCorrection });
+        return { raw: r, ...p, wake: detectWakeWord(p.text, variants) };
+      };
+      let result: Awaited<ReturnType<typeof recognize>>;
+      let wakeStage: 'light' | 'confirm' | 'main' | undefined;
+      try {
+        if (mode === 'wake' && useLightWake()) {
+          // 1단계: 가벼운 base 모델로 확인 (small보다 약 3배 빠름)
+          result = await recognize(wakeEngine);
+          wakeStage = 'light';
+          // 2단계: 호출어로 들렸거나 "자비수"처럼 애매하면 주 모델로 다시 확인 (오감지·놓침 방지)
+          if (result.wake.found || result.wake.score >= WAKE_CONFIRM_SCORE) {
+            const light = result;
+            result = await recognize(whisper);
+            wakeStage = 'confirm';
+            if (!result.wake.found && light.wake.found && isShort(light.text) && isShort(result.text) && result.wake.score >= WAKE_AGREE_SCORE) result = light;
+          }
+        } else {
+          result = await recognize(whisper);
+          if (mode === 'wake') wakeStage = 'main';
+        }
+      } catch (e: any) {
         if (ac.signal.aborted) { res.destroy(); return; }
         return send(res, 503, { error: e.message });
       }
-      const dict = db.listDictionary();
-      const { text, corrections } = postProcessTranscript(raw, { dictionary: dict, phrases: db.frequentPhrases(), correction: s.voice.pronunciationCorrection });
-      for (const c of corrections) if (c.kind !== 'phrase') db.bumpDictionary(c.from);
-      if (text) db.logRecognition(raw, text);
-      const variants = [...s.voice.wakeWords, ...dict.filter((d) => d.intended.replace(/\s/g, '') === '자비스').map((d) => d.heard)];
-      const wake = detectWakeWord(text, variants);
-      return send(res, 200, { mode, raw, text, corrections, complete: isSentenceComplete(text), wake, level, seconds: audio.samples.length / 16000 });
+      if (wakeStage) wakeStats[wakeStage]++;
+      for (const c of result.corrections) if (c.kind !== 'phrase') db.bumpDictionary(c.from);
+      if (result.text) db.logRecognition(result.raw, result.text);
+      return send(res, 200, { mode, raw: result.raw, text: result.text, corrections: result.corrections, complete: isSentenceComplete(result.text), wake: result.wake, wakeStage, level, seconds });
     }
 
     // ----- 음성 합성 -----
@@ -578,10 +616,11 @@ export async function createJarvisServer(opts: ServerOptions) {
   whisper.ensureRunning().then(() => log('음성 인식 엔진 준비됨'), (e) => log('음성 인식 엔진:', e.message));
 
   return {
-    db, bus, whisper, tts, desktopToken, desktopUrl, desktopPort, mobileInfo, broadcast,
+    db, bus, whisper, wakeEngine, wakeStats, tts, desktopToken, desktopUrl, desktopPort, mobileInfo, broadcast,
     async close() {
       clearInterval(scheduler);
       whisper.stop();
+      wakeEngine.stop();
       for (const ws of clients.keys()) ws.terminate();
       await Promise.all([desktopServer, mobileServer, certServer].filter(Boolean).map((s) => new Promise((r) => s!.close(() => r(null)))));
       db.close();

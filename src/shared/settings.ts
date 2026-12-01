@@ -25,6 +25,8 @@ export interface VoiceSettings {
   idleToStandbySeconds: number;
   /** whisper 모델 이름 */
   whisperModel: string;
+  /** 호출어 확인 모델: auto = 가벼운 base 모델로 먼저 걸러내고, 호출어로 들리거나 애매할 때만 주 모델로 다시 확인, same = 주 모델만 */
+  wakeModel: 'auto' | 'same';
 }
 
 export interface ThemeSettings {
@@ -97,6 +99,7 @@ export const DEFAULT_SETTINGS: AllSettings = {
     wakeWords: ['자비스'],
     idleToStandbySeconds: 40,
     whisperModel: 'ggml-small.bin',
+    wakeModel: 'auto',
   },
   theme: { color: '#38bdf8', logoScale: 0.9, glow: 1.0, rotationSpeed: 1.0, particles: true, largeText: false, highContrast: false },
   desktop: {
@@ -143,6 +146,7 @@ export function mergeSection<K extends SettingsSection>(section: K, current: All
     if (!['low', 'normal', 'high'].includes(merged.micSensitivity)) merged.micSensitivity = def.micSensitivity;
     if (!['deep', 'low', 'natural'].includes(merged.pitchPreset)) merged.pitchPreset = def.pitchPreset;
     if (!['auto', 'sapi', 'espeak', 'browser'].includes(merged.ttsEngine)) merged.ttsEngine = def.ttsEngine;
+    if (!['auto', 'same'].includes(merged.wakeModel)) merged.wakeModel = def.wakeModel;
     if (!Array.isArray(merged.wakeWords) || !merged.wakeWords.length) merged.wakeWords = def.wakeWords;
     merged.language = 'ko-KR';
   }

@@ -38,7 +38,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/whisper
-          key: whisper-${{ runner.os }}-${{ env.WHISPER_VERSION }}-${{ env.WHISPER_TEST_MODEL }}
+          key: whisper-${{ runner.os }}-${{ env.WHISPER_VERSION }}-${{ env.WHISPER_TEST_MODEL }}-base
       - name: whisper.cpp 빌드 + 모델 내려받기
         if: steps.whisper-cache.outputs.cache-hit != 'true'
         run: |
@@ -47,6 +47,8 @@ jobs:
           cmake --build ~/whisper/build -j 4 --target whisper-server
           mkdir -p ~/whisper/models
           curl -L --fail --retry 3 -o ~/whisper/models/$WHISPER_TEST_MODEL https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$WHISPER_TEST_MODEL
+          # 호출어 대기용 가벼운 모델 (두 단계 호출어 확인 실제 테스트)
+          curl -L --fail --retry 3 -o ~/whisper/models/ggml-base.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin
           rm -rf ~/whisper/src
       - name: Chromium (E2E 테스트용)
         run: |

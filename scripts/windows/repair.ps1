@@ -16,6 +16,7 @@ Ok $Exe
 Title '음성 인식 엔진 / 모델'
 try { Install-Whisper } catch { Fail $_ }
 if (-not (Get-ChildItem $ModelsDir -Filter 'ggml-*.bin' -ErrorAction SilentlyContinue)) { try { Install-WhisperModel 'ggml-small.bin' } catch { Fail $_ } } else { Ok '모델 있음' }
+try { Install-WhisperModel 'ggml-base.bin' } catch { Warn "호출어용 가벼운 모델을 받지 못했습니다 (주 모델로 대기): $_" }
 
 Title '데이터베이스'
 $db = Join-Path $AppData 'jarvis.db'

@@ -385,6 +385,25 @@ export function ModelPanel({ api, toast }: { api: JarvisApi; toast: (m: string) 
       {dl && !dl.done && <div className="row"><label>{dl.model} 내려받는 중</label><div className="meter"><i style={{ width: `${dl.total ? Math.round((dl.received / dl.total) * 100) : 0}%` }} /></div></div>}
       {dl && dl.done && dl.error && <div className="error">{dl.error}</div>}
       <p className="subtitle">측정 속도가 낮을수록 빠릅니다. 대화할 때마다 실제 인식 시간을 재서 추천을 다시 계산합니다.</p>
+      {info.wake && <WakeEngineRow api={api} wake={info.wake} reload={load} toast={toast} />}
+    </div>
+  );
+}
+
+/** 호출어("자비스") 대기 엔진: 가벼운 base 모델로 먼저 확인해 대기 중 CPU 사용을 줄임 */
+function WakeEngineRow({ api, wake, reload, toast }: { api: JarvisApi; wake: any; reload: () => void; toast: (m: string) => void }) {
+  const auto = wake.mode === 'auto';
+  const s = wake.stats ?? { light: 0, confirm: 0, main: 0 };
+  const total = s.light + s.confirm + s.main;
+  const status = wake.light ? '가벼운 모델로 대기 중 (CPU 절약)' : !auto ? '주 모델로 대기 중' : wake.installed ? '주 모델로 대기 중 (주 모델이 이미 가벼운 모델)' : '가벼운 모델 없음 → 주 모델로 대기 중';
+  return (
+    <div style={{ marginTop: 10 }}>
+      <div className="row">
+        <label>호출어 대기</label>
+        <span style={{ flex: 1 }}>{status}{total > 0 && ` · 확인 ${total}회 중 주 모델 사용 ${s.confirm + s.main}회`}</span>
+        <button className="small" aria-pressed={auto} onClick={() => api.saveSettings({ voice: { wakeModel: auto ? 'same' : 'auto' } }).then(() => { toast(auto ? '호출어도 주 모델로 확인합니다' : '호출어는 가벼운 모델로 먼저 확인합니다'); reload(); }, (e) => toast(e.message))}>{auto ? '주 모델만 사용' : 'CPU 절약 사용'}</button>
+        {auto && !wake.installed && <button className="small" onClick={() => api.downloadSttModel(wake.model).then(reload, (e) => toast(e.message))}>가벼운 모델 내려받기</button>}
+      </div>
     </div>
   );
 }
