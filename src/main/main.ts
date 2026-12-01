@@ -371,7 +371,14 @@ app.on('window-all-closed', () => { /* 트레이에서 계속 실행 */ });
 app.on('before-quit', () => { quitting = true; });
 app.on('will-quit', async (e) => {
   globalShortcut.unregisterAll();
-  if (srv) { e.preventDefault(); const s = srv; srv = undefined as any; await s.close().catch(() => {}); app.exit(0); }
+  if (srv) {
+    e.preventDefault();
+    const s = srv;
+    srv = undefined as any;
+    // 종료 정리가 어떤 이유로든 늦어지면 5초 뒤 강제로 끝냄 (CI에서 종료 대기로 멈춘 적 있음)
+    await Promise.race([s.close().catch(() => {}), new Promise((r) => setTimeout(r, 5000))]);
+    app.exit(0);
+  }
 });
 
 main().catch((e) => {

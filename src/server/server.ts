@@ -635,7 +635,12 @@ export async function createJarvisServer(opts: ServerOptions) {
       whisper.stop();
       wakeEngine.stop();
       for (const ws of clients.keys()) ws.terminate();
-      await Promise.all([desktopServer, mobileServer, certServer].filter(Boolean).map((s) => new Promise((r) => s!.close(() => r(null)))));
+      for (const ac of activeChats) ac.abort();
+      // 처리 중인 요청·열어 둔 연결(keep-alive)이 끝나기를 기다리지 않고 닫는다 (기다리면 프로그램이 꺼지지 않고 멈출 수 있음)
+      const servers = [desktopServer, mobileServer, certServer].filter(Boolean) as Array<http.Server | https.Server>;
+      const closing = Promise.all(servers.map((s) => new Promise((r) => s.close(() => r(null)))));
+      for (const s of servers) s.closeAllConnections();
+      await closing;
       db.close();
     },
   };

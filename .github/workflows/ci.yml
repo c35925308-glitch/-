@@ -66,8 +66,13 @@ jobs:
       - name: Electron 실행 시험 (가상 화면)
         run: |
           rm -f smoke.txt
-          xvfb-run -a -s "-screen 0 1920x1080x24" npx electron . --no-sandbox --smoke-test || true
+          # 3분 안에 스스로 종료해야 함 (종료가 멈추면 시간 초과로 실패)
+          set +e
+          timeout 180 xvfb-run -a -s "-screen 0 1920x1080x24" npx electron . --no-sandbox --smoke-test
+          rc=$?
+          set -e
           node scripts/check-smoke.mjs smoke.txt
+          if [ "$rc" = "124" ]; then echo "::error::시험 후 프로그램이 3분 안에 종료되지 않았습니다"; exit 1; fi
         env:
           JARVIS_FAKE_MIC: '1'
           JARVIS_SMOKE_WAKE: '1'
