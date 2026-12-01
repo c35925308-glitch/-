@@ -175,8 +175,8 @@ export class Vision {
     // 4) 미니맵 적 표시(빨간 점), 스킬 칸
     snap.minimapEnemyDots = countDots(R('minimap'), { r: 230, g: 30, b: 30, tolerance: 80 });
     snap.skillsReady = skillSlotsReady(R('skillBar'), 8);
-    // 사망 시 화면이 흑백으로 바뀌는 경우: 채도가 매우 낮고 HP 0
-    if (sat < 0.04 && bright > 20 && hpG.ratio === 0 && fc.hpBar! > 0.5) { snap.dead = true; notes.push('흑백 화면 + HP 0 → 사망 추정'); }
+    // 사망 시 화면이 흑백으로 바뀌는 경우: 채도가 매우 낮고 HP 0, 단 하얀 로딩 화면이나 UI를 못 읽은 화면은 제외
+    if (sat < 0.04 && bright > 20 && bright < 200 && hpG.ratio === 0 && fc.hpBar! > 0.5 && (fc.digimonLevel ?? 0) > 0.3) { snap.dead = true; notes.push('흑백 화면 + HP 0 → 사망 추정'); }
 
     // 5) 전체 신뢰도: 핵심 항목(레벨·경험치·HP) 중심
     const core = [fc.digimonLevel ?? 0, Math.max(fc.expText ?? 0, (fc.expBar ?? 0) * 0.8), Math.max(fc.hpText ?? 0, (fc.hpBar ?? 0) * 0.8)];
