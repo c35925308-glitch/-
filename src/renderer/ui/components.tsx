@@ -546,3 +546,152 @@ export function useA11yTheme(theme: { largeText: boolean; highContrast: boolean 
     document.body.classList.toggle('high-contrast', !!theme.highContrast);
   }, [theme.largeText, theme.highContrast]);
 }
+
+const kb = (n: number) => (n >= 1024 ? `${(n / 1024).toFixed(1)}MB` : `${n}KB`);
+
+/** 대화 기록 지우기 확인 (선택: 이전 백업에서도 지우기) */
+export function ClearHistoryDialog({ api, count, desktop, onClose, toast }: { api: JarvisApi; count: number; desktop: boolean; onClose: () => void; toast: (m: string) => void }) {
+  const [backups, setBackups] = useState(false);
+  const [busy, setBusy] = useState(false);
+  return (
+    <Modal title="대화 기록 지우기" onClose={onClose}>
+      <p>지금까지의 대화 <b>{count}개</b>와 자비스가 들은 말 원문, 예전 대화 요약을 지웁니다. 되돌릴 수 없습니다.</p>
+      <p className="subtitle">기억, 메모, 발음 사전, 설정은 그대로 남습니다.</p>
+      {desktop && (
+        <label style={{ display: 'flex', gap: 12, alignItems: 'center', margin: '12px 0' }}>
+          <input type="checkbox" checked={backups} onChange={(e) => setBackups(e.target.checked)} style={{ width: 28, height: 28 }} />
+          이전 백업 파일에서도 대화를 지우기 (백업 파일은 남고, 그 안의 대화만 지움)
+        </label>
+      )}
+      <button className="big danger" style={{ width: '100%' }} disabled={busy} onClick={async () => {
+        setBusy(true);
+        try {
+          const r = await api.clearHistory(backups ? { backups: true, confirm: true } : {});
+          toast(r.backups ? `대화 기록을 지웠습니다 (백업 ${r.backups.files}개에서도 지움)` : '대화 기록을 지웠습니다');
+          onClose();
+        } catch (e: any) { toast(e.message); } finally { setBusy(false); }
+      }}>{backups ? '대화와 백업 속 대화 지우기' : '대화 기록 지우기'}</button>
+    </Modal>
+  );
+}
+
+/** 내 데이터: 위치·개수·백업 관리·내보내기·가져오기·초기화 (PC 전용) */
+export function DataDialog({ api, onClose, toast }: { api: JarvisApi; onClose: () => void; toast: (m: string) => void }) {
+  const [s, setS] = useState<any>(null);
+  const [keep, setKeep] = useState(0);
+  const [victims, setVictims] = useState<string[] | null>(null);
+  const [exRec, setExRec] = useState(false);
+  const [imp, setImp] = useState<{ text: string; preview: any } | null>(null);
+  const [mode, setMode] = useState<'merge' | 'replace'>('merge');
+  const [impRec, setImpRec] = useState(false);
+  const [reset, setReset] = useState(0); // 0 = 닫힘, 1 = 첫 확인, 2 = 마지막 확인
+  const [resetText, setResetText] = useState('');
+  const [resetRec, setResetRec] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const load = () => api.dataSummary().then((x) => { setS(x); setKeep(x.backupKeep); }).catch((e) => toast(e.message));
+  useEffect(() => { load(); }, []); // eslint-disable-line
+  const err = (e: any) => toast(e.message);
+  if (!s) return <Modal title="내 데이터" onClose={onClose}><p>불러오는 중…</p></Modal>;
+  const c = s.counts;
+  const changeKeep = async (k: number) => {
+    setKeep(k);
+    const p = await api.backupPreview(k).catch(() => ({ files: [] }));
+    setVictims(p.files.length ? p.files : null);
+    if (!p.files.length) { await api.setBackupKeep(k, false).then(() => { toast(k ? `백업을 최근 ${k}개만 보관합니다` : '백업을 모두 보관합니다'); load(); }, err); }
+  };
+  return (
+    <Modal title="내 데이터" onClose={onClose}>
+      <p className="subtitle">모든 데이터는 이 PC에만 있습니다.<br />저장 위치: <code style={{ wordBreak: 'break-all' }}>{s.dataDir}</code></p>
+      <table><tbody>
+        <tr><td>대화 기록</td><td>{c.history}개{c.hasSummary ? ' + 예전 대화 요약' : ''}</td></tr>
+        <tr><td>들은 말 원문 (발음 학습용)</td><td>{c.recognitions}개 (최근 500개까지)</td></tr>
+        <tr><td>기억</td><td>{c.memories}개</td></tr>
+        <tr><td>메모</td><td>{c.memos}개</td></tr>
+        <tr><td>발음 사전</td><td>{c.dictionary}개</td></tr>
+        <tr><td>음성 녹음 (동의한 경우만)</td><td>{s.recordings.count}개 · {kb(s.recordings.sizeKB)}</td></tr>
+        <tr><td>데이터베이스</td><td>{kb(s.dbSizeKB)}</td></tr>
+        <tr><td>백업</td><td>{s.backups.length}개 · {kb(s.backupSizeKB)}</td></tr>
+      </tbody></table>
+
+      <h3>백업 보관</h3>
+      <p className="subtitle">자비스를 켤 때마다 하루 1개씩 백업합니다. 대화를 지워도 이전 백업에는 남아 있을 수 있습니다.</p>
+      <div className="row">
+        <label>보관 개수</label>
+        <select aria-label="백업 보관 개수" value={keep} onChange={(e) => changeKeep(Number(e.target.value))}>
+          {[0, 3, 7, 14, 30].map((n) => <option key={n} value={n}>{n ? `최근 ${n}개` : '모두 보관 (기본)'}</option>)}
+        </select>
+      </div>
+      {victims && (
+        <div className="notice" role="alert">
+          <p>다음 <b>{victims.length}개</b>의 오래된 백업 파일이 지워집니다:</p>
+          <ul>{victims.slice(0, 10).map((f) => <li key={f}>{f}</li>)}{victims.length > 10 && <li>외 {victims.length - 10}개</li>}</ul>
+          <div className="row">
+            <button className="big danger" onClick={() => api.setBackupKeep(keep, true).then((r) => { toast(`백업 ${r.deleted.length}개를 지웠습니다`); setVictims(null); load(); }, err)}>지우고 저장</button>
+            <button className="big" onClick={() => { setVictims(null); setKeep(s.backupKeep); }}>취소</button>
+          </div>
+        </div>
+      )}
+
+      <h3>내보내기 (PC를 옮길 때)</h3>
+      <p className="subtitle">설정, 발음 사전, 기억, 메모, 목소리 정보를 파일 하나로 저장합니다. 대화 기록과 iPhone 연결 정보는 넣지 않습니다.</p>
+      <label style={{ display: 'flex', gap: 12, alignItems: 'center' }}><input type="checkbox" checked={exRec} onChange={(e) => setExRec(e.target.checked)} style={{ width: 28, height: 28 }} /> 음성 녹음도 넣기 ({s.recordings.count}개)</label>
+      <button className="big" style={{ width: '100%', marginTop: 8 }} onClick={async () => {
+        try {
+          const blob = await api.exportData(exRec);
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = `jarvis-data-${new Date().toISOString().slice(0, 10)}.json`;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+          toast('내보내기 파일을 만들었습니다');
+        } catch (e: any) { toast(e.message); }
+      }}>💾 데이터 내보내기</button>
+
+      <h3>가져오기</h3>
+      <input ref={fileRef} type="file" accept=".json,application/json" aria-label="가져올 파일" style={{ display: 'none' }} onChange={async (e) => {
+        const f = e.target.files?.[0];
+        e.target.value = '';
+        if (!f) return;
+        try { const text = await f.text(); setImp({ text, preview: await api.importPreview(text) }); } catch (er: any) { toast(er.message); }
+      }} />
+      <button className="big" style={{ width: '100%' }} onClick={() => fileRef.current?.click()}>📂 가져올 파일 고르기</button>
+      {imp && (
+        <div className="notice">
+          <p>{imp.preview.exportedAt ? new Date(imp.preview.exportedAt).toLocaleString('ko-KR') + '에 만든 파일' : '자비스 데이터 파일'}: 발음 사전 {imp.preview.incoming.dictionary}개, 기억 {imp.preview.incoming.memories}개, 메모 {imp.preview.incoming.memos}개{imp.preview.incoming.recordings ? `, 녹음 ${imp.preview.incoming.recordings}개` : ''}</p>
+          <Seg label="방식" value={mode} options={[['merge', '합치기'], ['replace', '바꾸기']]} onChange={setMode} />
+          <p className="subtitle">{mode === 'merge'
+            ? `지금 것은 그대로 두고 더합니다 (새 사전 ${imp.preview.merge.newDictionary}개, 바뀌는 사전 ${imp.preview.merge.changedDictionary}개, 새 기억 ${imp.preview.merge.newMemories}개). 설정은 바꾸지 않습니다.`
+            : `지금 발음 사전 ${imp.preview.current.dictionary}개, 기억 ${imp.preview.current.memories}개, 메모 ${imp.preview.current.memos}개를 지우고 파일 내용으로 바꿉니다. 설정도 파일대로 바뀝니다.`}
+            {' '}가져오기 전 지금 상태를 백업해 둡니다.</p>
+          {imp.preview.incoming.recordings > 0 && <label style={{ display: 'flex', gap: 12, alignItems: 'center' }}><input type="checkbox" checked={impRec} onChange={(e) => setImpRec(e.target.checked)} style={{ width: 28, height: 28 }} /> 음성 녹음도 가져오기 (같은 이름의 파일은 덮어쓰지 않음)</label>}
+          <div className="row">
+            <button className={'big' + (mode === 'replace' ? ' danger' : '')} onClick={() => api.importData(imp.text, mode, impRec).then((r) => { toast(`가져왔습니다 (사전 ${r.dictionary}, 기억 ${r.memories}, 메모 ${r.memos})`); setImp(null); load(); }, err)}>{mode === 'merge' ? '합쳐서 가져오기' : '바꿔서 가져오기'}</button>
+            <button className="big" onClick={() => setImp(null)}>취소</button>
+          </div>
+        </div>
+      )}
+
+      <h3>모든 데이터 초기화</h3>
+      {reset === 0 && <button className="big danger" style={{ width: '100%' }} onClick={() => setReset(1)}>♻ 모든 데이터 초기화…</button>}
+      {reset === 1 && (
+        <div className="notice" role="alert">
+          <p>대화 기록, 기억, 메모, 발음 사전, 목소리 정보, 알림, <b>iPhone 연결</b>, 설정이 모두 처음 상태가 됩니다.</p>
+          <p className="subtitle">초기화 직전 상태는 백업 폴더에 따로 저장해 둡니다.</p>
+          <label style={{ display: 'flex', gap: 12, alignItems: 'center' }}><input type="checkbox" checked={resetRec} onChange={(e) => setResetRec(e.target.checked)} style={{ width: 28, height: 28 }} /> 음성 녹음 파일({s.recordings.count}개)도 지우기</label>
+          <div className="row"><button className="big danger" onClick={() => setReset(2)}>계속</button><button className="big" onClick={() => setReset(0)}>취소</button></div>
+        </div>
+      )}
+      {reset === 2 && (
+        <div className="notice" role="alert">
+          <p>정말 초기화하려면 아래 칸에 <b>{RESET_TEXT}</b>라고 입력하세요.</p>
+          <input aria-label="초기화 확인 문구" value={resetText} onChange={(e) => setResetText(e.target.value)} style={{ width: '100%' }} />
+          <div className="row">
+            <button className="big danger" disabled={resetText.trim() !== RESET_TEXT} onClick={() => api.resetAllData(resetText.trim(), resetRec).then((r) => { toast('모든 데이터를 초기화했습니다 (직전 상태 백업: ' + r.backup + ')'); setReset(0); setResetText(''); load(); }, err)}>초기화</button>
+            <button className="big" onClick={() => { setReset(0); setResetText(''); }}>취소</button>
+          </div>
+        </div>
+      )}
+    </Modal>
+  );
+}
+const RESET_TEXT = '모든 데이터 초기화';

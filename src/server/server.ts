@@ -23,6 +23,7 @@ import { memoryPrompt } from '../shared/memory';
 import { spawn } from 'node:child_process';
 import { cpus, totalmem } from 'node:os';
 import { DEFAULT_SETTINGS, type SettingsSection } from '../shared/settings';
+import { DataManager, ConfirmRequired } from './data';
 
 export const VERSION = '15.0.0';
 
@@ -72,6 +73,8 @@ export async function createJarvisServer(opts: ServerOptions) {
   const log = opts.log ?? ((...a: any[]) => console.log('[jarvis]', ...a));
   mkdirSync(opts.dataDir, { recursive: true });
   const db = await JarvisDB.open(join(opts.dataDir, 'jarvis.db'), opts.wasmPath, opts.configDir, join(opts.dataDir, 'backup'));
+  const data = new DataManager(db, opts.dataDir, opts.wasmPath);
+  data.applyBackupKeep(); // 사용자가 정한 백업 보관 개수가 있을 때만 정리
   const bus = new EventEmitter();
   const desktopToken = randomBytes(24).toString('hex');
   const settings0 = db.getSettings();
@@ -348,7 +351,56 @@ export async function createJarvisServer(opts: ServerOptions) {
     }
 
     if (p === '/api/history' && method === 'GET') return send(res, 200, db.recentHistory(Number(url.searchParams.get('limit') ?? 100)));
-    if (p === '/api/history' && method === 'DELETE') { db.clearHistory(); broadcast({ type: 'history-cleared' }); return send(res, 200, { ok: true }); }
+    if (p === '/api/history' && method === 'DELETE') {
+      const b = await readJson(req);
+      // "이전 백업에서도 지우기"는 PC에서, 확인한 경우에만
+      if (b.backups === true && (who.kind !== 'desktop' || b.confirm !== true)) return send(res, who.kind !== 'desktop' ? 403 : 409, { error: '백업에서 지우려면 PC에서 확인이 필요합니다' });
+      db.clearHistory();
+      broadcast({ type: 'history-cleared' });
+      const scrubbed = b.backups === true ? await data.scrubBackups() : null;
+      return send(res, 200, { ok: true, backups: scrubbed });
+    }
+
+    // ----- 내 데이터 (PC에서만) -----
+    if (p.startsWith('/api/data/')) {
+      if (desktopOnly()) return;
+      try {
+        if (p === '/api/data/summary' && method === 'GET') return send(res, 200, data.summary());
+        if (p === '/api/data/backups/preview' && method === 'GET') return send(res, 200, { files: data.pruneCandidates(Number(url.searchParams.get('keep') ?? 0)) });
+        if (p === '/api/data/backups/keep' && method === 'POST') { const b = await readJson(req); return send(res, 200, data.setBackupKeep(b.keep, b.confirm === true)); }
+        if (p === '/api/data/export' && method === 'GET') {
+          const out = data.exportData(url.searchParams.get('recordings') === '1', VERSION);
+          const day = new Date().toISOString().slice(0, 10);
+          return send(res, 200, out, { 'content-disposition': `attachment; filename="jarvis-data-${day}.json"` });
+        }
+        const readImport = async () => { const buf = await readBody(req, 64 * 1024 * 1024); try { return JSON.parse(buf.toString('utf8')); } catch { throw new Error('가져올 수 없는 파일입니다: JSON이 아님'); } };
+        if (p === '/api/data/import/preview' && method === 'POST') return send(res, 200, data.preview(await readImport()));
+        if (p === '/api/data/import' && method === 'POST') {
+          const mode = url.searchParams.get('mode') as any;
+          const r = data.importData(await readImport(), mode, url.searchParams.get('confirm') === '1', url.searchParams.get('recordings') === '1');
+          broadcast({ type: 'sync', settings: db.getSettings(), dictionary: db.listDictionary(), history: db.recentHistory(50), profile: db.getProfile() });
+          broadcast({ type: 'memories', memories: db.listMemories() });
+          broadcast({ type: 'memos', memos: db.listMemos() });
+          return send(res, 200, r);
+        }
+        if (p === '/api/data/reset' && method === 'POST') {
+          const b = await readJson(req);
+          const r = data.resetAll(b.confirm, b.recordings === true);
+          for (const [ws, who2] of clients) if (who2.kind === 'device') ws.close(4001, 'revoked');
+          broadcast({ type: 'history-cleared' });
+          broadcast({ type: 'sync', settings: db.getSettings(), dictionary: [], history: [], profile: {} });
+          broadcast({ type: 'memories', memories: [] });
+          broadcast({ type: 'memos', memos: [] });
+          broadcast({ type: 'reminders', reminders: [] });
+          broadcast({ type: 'devices', devices: [] });
+          return send(res, 200, r);
+        }
+      } catch (e: any) {
+        if (e instanceof ConfirmRequired) return send(res, 409, { error: e.message, files: e.files, confirmRequired: true });
+        return send(res, 400, { error: e.message });
+      }
+      return send(res, 404, { error: '없는 API: ' + p });
+    }
 
     if (p === '/api/profile' && method === 'GET') return send(res, 200, db.getProfile());
     if (p === '/api/profile' && method === 'POST') {
@@ -629,11 +681,11 @@ export async function createJarvisServer(opts: ServerOptions) {
   whisper.ensureRunning().then(() => log('음성 인식 엔진 준비됨'), (e) => log('음성 인식 엔진:', e.message));
 
   return {
-    db, bus, whisper, wakeEngine, wakeStats, tts, desktopToken, desktopUrl, desktopPort, mobileInfo, broadcast,
+    db, data, bus, whisper, wakeEngine, wakeStats, tts, desktopToken, desktopUrl, desktopPort, mobileInfo, broadcast,
     async close() {
       clearInterval(scheduler);
-      whisper.stop();
-      wakeEngine.stop();
+      whisper.dispose();
+      wakeEngine.dispose();
       for (const ws of clients.keys()) ws.terminate();
       for (const ac of activeChats) ac.abort();
       // 처리 중인 요청·열어 둔 연결(keep-alive)이 끝나기를 기다리지 않고 닫는다 (기다리면 프로그램이 꺼지지 않고 멈출 수 있음)

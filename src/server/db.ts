@@ -109,6 +109,30 @@ export class JarvisDB {
 
   close() { this.flush(); this.db.close(); }
 
+  /** 여러 변경을 한 번에 (중간에 실패하면 모두 취소) */
+  transaction(fn: () => void) {
+    this.db.run('BEGIN');
+    try { fn(); this.db.run('COMMIT'); } catch (e) { this.db.run('ROLLBACK'); throw e; }
+    this.scheduleSave();
+  }
+
+  /** 내 데이터 화면용 개수 */
+  counts() {
+    const n = (t: string, where = '') => this.get<{ n: number }>(`SELECT COUNT(*) AS n FROM ${t} ${where}`)!.n;
+    return { history: n('history'), recognitions: n('recognition_log'), memories: n('memories'), memos: n('memos'), dictionary: n('pron_dict'), reminders: n('reminders', 'WHERE fired = 0'), devices: n('devices'), hasSummary: !!this.getMeta('historySummary') };
+  }
+
+  /** 모든 데이터 초기화 (설정 포함, 백업 보관 개수 설정만 유지) */
+  wipeAll() {
+    const keep = this.getMeta('backupKeep');
+    this.transaction(() => {
+      for (const t of ['history', 'recognition_log', 'memories', 'memos', 'pron_dict', 'phrases', 'reminders', 'devices', 'voice_profile', 'meta']) this.db.run(`DELETE FROM ${t}`);
+      if (keep) this.db.run('INSERT INTO meta(key, value) VALUES (?, ?)', ['backupKeep', keep]);
+    });
+    this.resetSettings([]);
+    this.flush();
+  }
+
   // ---------- 설정 ----------
   getSettings(): AllSettings {
     const out: any = {};
@@ -154,6 +178,7 @@ export class JarvisDB {
       ON CONFLICT(heard) DO UPDATE SET intended = excluded.intended, confirmed = excluded.confirmed`, [heard, intended, confirmed ? 1 : 0, Date.now()]);
     return this.listDictionary().find((d) => d.heard === heard)!;
   }
+  clearDictionary() { this.run('DELETE FROM pron_dict'); }
   deleteDictionary(id: number) { this.run('DELETE FROM pron_dict WHERE id = ?', [id]); }
   bumpDictionary(heard: string) { this.run('UPDATE pron_dict SET count = count + 1 WHERE heard = ?', [heard]); }
 
@@ -178,8 +203,8 @@ export class JarvisDB {
   recentHistory(limit: number): HistoryRow[] {
     return this.all<HistoryRow>('SELECT id, role, text, ts, source FROM history ORDER BY id DESC LIMIT ?', [limit]).reverse();
   }
-  /** 대화 기록을 지우면 음성 인식 기록(들은 말 원문)도 함께 지운다 */
-  clearHistory() { this.run('DELETE FROM history'); this.run('DELETE FROM recognition_log'); }
+  /** 대화 기록을 지우면 들은 말 원문과 대화 요약도 함께 지운다 */
+  clearHistory() { this.run('DELETE FROM history'); this.run('DELETE FROM recognition_log'); this.run("DELETE FROM meta WHERE key = 'historySummary'"); }
   historyCount(): number { return this.get<{ n: number }>('SELECT COUNT(*) AS n FROM history')!.n; }
   /** 최근 keep개를 뺀 오래된 기록 */
   olderHistory(keep: number): HistoryRow[] { return this.all<HistoryRow>('SELECT id, role, text, ts, source FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY id DESC LIMIT ?) ORDER BY id', [keep]); }
@@ -234,12 +259,12 @@ export class JarvisDB {
   clearReminders() { this.run('DELETE FROM reminders WHERE fired = 0'); }
 
   // ---------- 메모 ----------
-  addMemo(text: string): MemoRow {
+  addMemo(text: string, created = Date.now()): MemoRow {
     text = text.trim().slice(0, 500);
     if (!text) throw new Error('메모 내용이 없습니다');
-    this.run('INSERT INTO memos(text, created) VALUES (?,?)', [text, Date.now()]);
+    this.run('INSERT INTO memos(text, created) VALUES (?,?)', [text, created]);
     const id = this.get<{ id: number }>('SELECT last_insert_rowid() AS id')!.id;
-    return { id, text, created: Date.now() };
+    return { id, text, created };
   }
   listMemos(): MemoRow[] { return this.all<MemoRow>('SELECT * FROM memos ORDER BY id'); }
   deleteMemo(id: number) { this.run('DELETE FROM memos WHERE id = ?', [id]); }
@@ -249,12 +274,12 @@ export class JarvisDB {
   listMemories(): Array<{ id: number; text: string; importance: number; created: number; lastUsed: number }> {
     return this.all<any>('SELECT id, text, importance, created, last_used FROM memories ORDER BY id').map((r) => ({ id: r.id, text: r.text, importance: r.importance, created: r.created, lastUsed: r.last_used }));
   }
-  addMemory(text: string, importance = 2) {
+  addMemory(text: string, importance = 2, created = Date.now()) {
     text = text.trim().slice(0, 300);
     if (text.length < 2) throw new Error('기억할 내용이 없습니다');
     const dup = this.get<{ id: number }>('SELECT id FROM memories WHERE text = ?', [text]);
     if (dup) { this.run('UPDATE memories SET last_used = ?, importance = MAX(importance, ?) WHERE id = ?', [Date.now(), importance, dup.id]); return this.listMemories().find((m) => m.id === dup.id)!; }
-    this.run('INSERT INTO memories(text, importance, created, last_used) VALUES (?,?,?,?)', [text, importance, Date.now(), Date.now()]);
+    this.run('INSERT INTO memories(text, importance, created, last_used) VALUES (?,?,?,?)', [text, importance, created, Date.now()]);
     const id = this.get<{ id: number }>('SELECT last_insert_rowid() AS id')!.id;
     return this.listMemories().find((m) => m.id === id)!;
   }
