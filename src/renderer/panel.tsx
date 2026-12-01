@@ -5,7 +5,7 @@ import './ui/styles.css';
 import { JarvisApi } from './engine/api';
 import { JarvisEngine } from './engine/conversation';
 import { mountLogo, LOGO_CSS } from './ui/logo-widget';
-import { DEFAULT_SETTINGS, type AllSettings } from '../shared/settings';
+import { DEFAULT_SETTINGS, type AllSettings, type VoiceSettings } from '../shared/settings';
 import { GUIDE_TEXT } from '../shared/a11y';
 import type { DictEntry } from '../shared/korean';
 import {
@@ -99,7 +99,7 @@ function App() {
   const showQr = async () => {
     try { setPair(await api.pairStart()); setDialog('qr'); } catch (e: any) { toast.show(e.message); }
   };
-  const preview = () => engine.speak('안녕하세요. 저는 자비스입니다. 이 목소리와 속도가 마음에 드시나요?').catch((e) => toast.show(e.message));
+  const preview = (p?: Partial<VoiceSettings>) => engine.speak('안녕하세요. 저는 자비스입니다. 이 목소리와 속도가 마음에 드시나요?', p).catch((e) => toast.show(e.message));
 
   const st = (ok: boolean | undefined, label: string, detail?: string) => (
     <span className="chip" title={detail}><span className={'dot ' + (ok ? 'ok' : ok === false ? 'bad' : '')} />{label}</span>

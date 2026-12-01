@@ -89,7 +89,7 @@ export function Toggle(p: { label: string; value: boolean; onChange: (v: boolean
   );
 }
 
-export function VoiceControls({ v, save, voices, onPreview }: { v: VoiceSettings; save: (p: Partial<VoiceSettings>) => void; voices: Array<{ name: string; culture: string; gender: string }>; onPreview: () => void }) {
+export function VoiceControls({ v, save, voices, onPreview }: { v: VoiceSettings; save: (p: Partial<VoiceSettings>) => void; voices: Array<{ name: string; culture: string; gender: string }>; onPreview: (preview?: Partial<VoiceSettings>) => void }) {
   const ko = voices.filter((x) => x.culture?.toLowerCase().startsWith('ko'));
   return (
     <>
@@ -99,9 +99,16 @@ export function VoiceControls({ v, save, voices, onPreview }: { v: VoiceSettings
           <option value="">자동 (한국어 남성 우선)</option>
           {ko.map((x) => <option key={x.name} value={x.name}>{x.name} ({x.gender === 'Male' ? '남성' : x.gender === 'Female' ? '여성' : x.gender})</option>)}
         </select>
-        <button className="small" onClick={onPreview}>🔊 음성 미리 듣기</button>
+        <button className="small" onClick={() => onPreview()}>🔊 음성 미리 듣기</button>
       </div>
       <Seg label="음색" value={v.pitchPreset} options={[['deep', '남성 중저음'], ['low', '조금 낮게'], ['natural', '원래 음성']]} onChange={(x) => save({ pitchPreset: x })} />
+      <Seg label="낮추는 방식" value={v.pitchMethod} options={[['resample', '굵게 (기존)'], ['psola', '또렷하게 (음색 유지)']]} onChange={(x) => save({ pitchMethod: x })} />
+      <div className="row" role="group" aria-label="같은 문장을 방식별로 비교해 듣기">
+        <label>방식 비교 듣기</label>
+        <button className="small" onClick={() => onPreview({ pitchPreset: 'natural' })}>원래 음성</button>
+        <button className="small" onClick={() => onPreview({ pitchMethod: 'resample' })}>굵게</button>
+        <button className="small" onClick={() => onPreview({ pitchMethod: 'psola' })}>또렷하게</button>
+      </div>
       <Seg label="음성 엔진" value={v.ttsEngine} options={[['auto', '자동'], ['sapi', 'Windows'], ['browser', '브라우저']]} onChange={(x) => save({ ttsEngine: x })} />
       <Slider label="음성 속도" value={v.speed} min={0.5} max={2} step={0.1} format={(x) => x.toFixed(1) + '배'} onChange={(x) => save({ speed: x })} />
       <Slider label="문장 대기 시간" value={v.pauseSeconds} min={1} max={30} step={1} format={(x) => x + '초'} onChange={(x) => save({ pauseSeconds: x })} />

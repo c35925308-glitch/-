@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { decodeWav, encodeWav, pitchShiftByResample, type PcmAudio } from '../shared/wav';
+import { pitchShiftPsola } from '../shared/pitch';
 import { pitchFactor, type VoiceSettings } from '../shared/settings';
 
 export interface VoiceInfo { name: string; culture: string; gender: string; engine: 'sapi' | 'espeak' }
@@ -54,6 +55,13 @@ $s.Speak($text)
 "VOICE:" + $s.Voice.Name
 $s.Dispose()
 `;
+
+/** 사용할 음성: 직접 고른 음성 → 해당 엔진의 한국어 남성 음성 → 해당 엔진의 한국어 음성 */
+export function chooseVoice(voices: VoiceInfo[], engine: string, voiceName = ''): VoiceInfo | undefined {
+  if (voiceName) { const v = voices.find((x) => x.name === voiceName); if (v) return v; }
+  const ko = voices.filter((v) => v.culture.toLowerCase().startsWith('ko') && v.engine === engine);
+  return ko.find((v) => v.gender === 'Male') ?? ko[0];
+}
 
 export class TtsEngine {
   private voicesCache: VoiceInfo[] | null = null;
@@ -105,16 +113,18 @@ export class TtsEngine {
     if (engine === 'auto') engine = ko.some((v) => v.engine === 'sapi') ? 'sapi' : ko.some((v) => v.engine === 'espeak') ? 'espeak' : 'browser';
     if (engine === 'browser') return null;
 
-    const chosen = voice.voiceName ? voices.find((v) => v.name === voice.voiceName) : (ko.find((v) => v.engine === engine && v.gender === 'Male') ?? ko.find((v) => v.engine === engine));
+    const chosen = chooseVoice(voices, engine, voice.voiceName);
     // 남성 음성이 이미 있으면 피치 변경을 약하게
     let factor = pitchFactor(voice.pitchPreset);
     if (chosen?.gender === 'Male' && engine === 'sapi' && voice.pitchPreset === 'deep') factor = 0.92;
-    const key = createHash('sha1').update(JSON.stringify([text, engine, chosen?.name, factor, voice.speed])).digest('hex');
+    const key = createHash('sha1').update(JSON.stringify([text, engine, chosen?.name, factor, voice.speed, voice.pitchMethod])).digest('hex');
     const hit = this.cache.get(key);
     if (hit) return { wav: hit, engine, voiceName: chosen?.name ?? '' };
 
-    // 피치를 factor 배로 낮추면 속도도 factor 배 느려지므로, 미리 speed/factor 배 빠르게 합성한다
-    const synthSpeed = voice.speed / factor;
+    const psola = voice.pitchMethod === 'psola';
+    // 리샘플링: 피치를 factor 배로 낮추면 속도도 factor 배 느려지므로, 미리 speed/factor 배 빠르게 합성한다
+    // PSOLA: 길이가 그대로라 원래 속도로 합성한다
+    const synthSpeed = psola ? voice.speed : voice.speed / factor;
     let pcm: PcmAudio;
     const dir = mkdtempSync(join(tmpdir(), 'jarvis-tts-'));
     try {
@@ -136,7 +146,7 @@ export class TtsEngine {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-    const shifted = pitchShiftByResample(pcm, factor, 24000);
+    const shifted = psola ? pitchShiftPsola(pcm, factor, 24000) : pitchShiftByResample(pcm, factor, 24000);
     const wav = encodeWav(shifted);
     if (this.cache.size > 64) this.cache.delete(this.cache.keys().next().value!);
     this.cache.set(key, wav);
