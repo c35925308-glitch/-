@@ -25,7 +25,7 @@ export interface VoiceSettings {
   idleToStandbySeconds: number;
   /** whisper 모델 이름 */
   whisperModel: string;
-  /** 호출어 확인 모델: auto = 가벼운 base 모델이 있으면 먼저 확인하고 애매할 때만 주 모델로 다시 확인, same = 주 모델만 */
+  /** 호출어 확인 모델: auto = 가벼운 base 모델로 먼저 걸러내고, 호출어로 들리거나 애매할 때만 주 모델로 다시 확인, same = 주 모델만 */
   wakeModel: 'auto' | 'same';
 }
 

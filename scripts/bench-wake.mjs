@@ -63,7 +63,7 @@ async function recognize(url, c, audioCtx) {
   return { text, wake: K.detectWakeWord(text, variants) };
 }
 
-/** 두 단계: 가벼운 모델로 먼저 확인, 애매하면(근접 점수) 정확한 모델로 다시 확인 */
+/** 두 단계: 가벼운 모델로 먼저 걸러내고, 호출어로 들렸거나 애매하면(근접 점수) 정확한 모델로 다시 확인 */
 async function runTwoStage(light, heavy) {
   const a = await startServer(light), b = await startServer(heavy);
   const res = [];
@@ -71,7 +71,13 @@ async function runTwoStage(light, heavy) {
     const ca = cpuMs(a.p.pid), cb = cpuMs(b.p.pid), t0 = Date.now();
     let r = await recognize(a.url, c);
     let confirmed = false;
-    if (!r.wake.found && r.wake.score >= NEAR) { r = await recognize(b.url, c); confirmed = true; }
+    if (r.wake.found || r.wake.score >= NEAR) {
+      const light = r;
+      r = await recognize(b.url, c); confirmed = true;
+      // 서버와 같은 규칙: 짧게 호출어만 들렸고 주 모델도 짧고 비슷하면(0.6 이상) 인정
+      const short = (t) => t.replace(/[\s.,!?~…]/g, '').length <= 6;
+      if (!r.wake.found && light.wake.found && short(light.text) && short(r.text) && r.wake.score >= 0.6) r = light;
+    }
     res.push({ ...c, ms: Date.now() - t0, cpu: cpuMs(a.p.pid) - ca + cpuMs(b.p.pid) - cb, text: r.text + (confirmed ? ' (확인)' : ''), found: r.wake.found });
   }
   a.p.kill(); b.p.kill();
@@ -98,7 +104,7 @@ async function run(model, audioCtx) {
 const ctxModes = process.env.AUDIO_CTX ? [['기본(30초 창)', null], ['audio_ctx 맞춤', (sec) => Math.min(1500, Math.ceil(sec * 50) + 64)]] : [['기본', null]];
 const summarize = (label, name, r) => {
   const pos = r.filter((x) => x.yes), neg = r.filter((x) => !x.yes);
-  return { 모델: label, 방식: name, '평균 ms': Math.round(r.reduce((a, x) => a + x.ms, 0) / r.length), '평균 CPU ms': Math.round(r.reduce((a, x) => a + x.cpu, 0) / r.length), 감지: `${pos.filter((x) => x.found).length}/${pos.length}`, 오감지: `${neg.filter((x) => x.found).length}/${neg.length}` };
+  return { 모델: label, 방식: name, '평균 ms': Math.round(r.reduce((a, x) => a + x.ms, 0) / r.length), '평균 CPU ms': Math.round(r.reduce((a, x) => a + x.cpu, 0) / r.length), '다른 말 CPU ms(대기 중 대부분)': Math.round(neg.reduce((a, x) => a + x.cpu, 0) / neg.length), '호출어 CPU ms': Math.round(pos.reduce((a, x) => a + x.cpu, 0) / pos.length), 감지: `${pos.filter((x) => x.found).length}/${pos.length}`, 오감지: `${neg.filter((x) => x.found).length}/${neg.length}` };
 };
 const rows = [];
 for (const m of models) {

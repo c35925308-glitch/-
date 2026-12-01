@@ -17,6 +17,7 @@ describe('두 단계 호출어 확인 (가짜 whisper 2개)', () => {
   const servers: http.Server[] = [];
   const calls: string[] = [];
   let lightAnswer = '';
+  let mainAnswer = '자비스';
   const PORT = 18400 + Math.floor(Math.random() * 400) * 2;
   const fake = (name: string, answer: () => string, port: number) => new Promise<void>((r) => {
     const s = http.createServer((req, res) => {
@@ -31,7 +32,7 @@ describe('두 단계 호출어 확인 (가짜 whisper 2개)', () => {
     mkdirSync(join(dir, 'models'), { recursive: true });
     writeFileSync(join(dir, 'models', 'ggml-small.bin'), 'x');
     writeFileSync(join(dir, 'models', 'ggml-base.bin'), 'x'); // 가벼운 모델이 설치된 상태
-    await fake('main', () => '자비스', PORT);
+    await fake('main', () => mainAnswer, PORT);
     await fake('light', () => lightAnswer, PORT + 1);
     srv = await createJarvisServer({
       dataDir: dir, staticDir: join(ROOT, 'src', 'renderer'), assetsDir: join(ROOT, 'assets'), configDir: null,
@@ -43,17 +44,36 @@ describe('두 단계 호출어 확인 (가짜 whisper 2개)', () => {
 
   const stt = async (mode: string) => (await fetch(`${srv.desktopUrl}/api/stt?mode=${mode}`, { method: 'POST', body: wav() as any, headers: { 'x-jarvis-token': srv.desktopToken, 'content-type': 'audio/wav' } })).json();
 
-  it('분명한 호출어/분명히 다른 말은 가벼운 엔진만 사용', async () => {
+  it('분명히 다른 말은 가벼운 엔진만 사용 (대기 중 대부분의 소리)', async () => {
+    calls.length = 0;
+    lightAnswer = '오늘 저녁 메뉴는 뭐야';
+    const r = await stt('wake');
+    expect(r.wake.found).toBe(false);
+    expect(r.wakeStage).toBe('light');
+    expect(calls).toEqual(['light']);
+  });
+  it('가벼운 엔진이 호출어로 들어도 주 엔진이 확인해야 깨움 (오감지 방지)', async () => {
     calls.length = 0;
     lightAnswer = '자비스';
     let r = await stt('wake');
+    expect(calls).toEqual(['light', 'main']);
+    expect(r.wakeStage).toBe('confirm');
     expect(r.wake.found).toBe(true);
-    expect(r.wakeStage).toBe('light');
-    lightAnswer = '오늘 저녁 메뉴는 뭐야';
+    // 주 엔진이 다른 말로 들으면 깨우지 않음 ("서비스"를 base가 "자비스"로 잘못 들은 경우)
+    mainAnswer = '서비스 센터에 전화했어';
     r = await stt('wake');
     expect(r.wake.found).toBe(false);
-    expect(r.wakeStage).toBe('light');
-    expect(calls).toEqual(['light', 'light']);
+    mainAnswer = '자비스';
+  });
+  it('짧게 부른 호출어를 주 엔진이 비슷하게만 들어도 인정, 긴 문장은 인정 안 함', async () => {
+    lightAnswer = '자비스';
+    mainAnswer = '잘 비쓰.'; // 느리고 낮게 부른 "자비스"
+    expect((await stt('wake')).wake.found).toBe(true);
+    mainAnswer = '소비수 씨는 포에라가 되었죠'; // 비슷한 소리가 섞인 긴 문장
+    expect((await stt('wake')).wake.found).toBe(false);
+    mainAnswer = '서비스'; // 짧지만 덜 비슷함
+    expect((await stt('wake')).wake.found).toBe(false);
+    mainAnswer = '자비스';
   });
   it('애매한 소리("자미수")는 주 엔진으로 다시 확인해서 놓치지 않음', async () => {
     calls.length = 0;
@@ -122,7 +142,7 @@ describe.skipIf(!ready)('두 단계 호출어 확인 (실제 whisper.cpp base + 
   };
   const check = async (body: Uint8Array) => (await fetch(`${srv.desktopUrl}/api/stt?mode=wake`, { method: 'POST', body: body as any, headers: { 'x-jarvis-token': srv.desktopToken, 'content-type': 'audio/wav' } })).json();
 
-  it('호출어는 모두 감지, 다른 말은 감지하지 않음, 대부분 가벼운 엔진에서 끝남', async () => {
+  it('호출어는 모두 감지, 다른 말은 감지하지 않음, 다른 말은 대부분 가벼운 엔진에서 끝남', async () => {
     const pos = [say('자비스'), say('자비스', 110, 40), say('자비스', 160, 60), say('자비스야')];
     const neg = [say('서비스 센터에 전화했어'), say('오늘 날씨 정말 좋다'), say('자전거 타러 가자'), say('뉴스를 전해 드리겠습니다', 150)];
     const rp = [];
@@ -132,7 +152,8 @@ describe.skipIf(!ready)('두 단계 호출어 확인 (실제 whisper.cpp base + 
     console.log('두 단계 결과:', [...rp, ...rn].map((r) => `${r.text}:${r.wake.found ? '감지' : '-'}:${r.wakeStage}`).join(' | '));
     expect(rp.every((r) => r.wake.found)).toBe(true);
     expect(rn.some((r) => r.wake.found)).toBe(false);
-    const light = [...rp, ...rn].filter((r) => r.wakeStage === 'light').length;
-    expect(light).toBeGreaterThanOrEqual(5); // 8개 중 대부분은 주 모델까지 가지 않음
+    // 호출어는 주 모델이 확인하고, 다른 말은 대부분 가벼운 엔진에서 걸러져 주 모델까지 가지 않음
+    expect(rp.every((r) => r.wakeStage === 'confirm')).toBe(true);
+    expect(rn.filter((r) => r.wakeStage === 'light').length).toBeGreaterThanOrEqual(2);
   }, 180000);
 });

@@ -84,8 +84,13 @@ export async function createJarvisServer(opts: ServerOptions) {
   const wakeEngine = new WhisperEngine({ url: `${mainUrl.protocol}//${mainUrl.hostname}:${Number(mainUrl.port || 8178) + 1}`, toolsDir, modelsDir, model: WAKE_MODEL, autoStart: true, threads: 2 });
   /** 호출어 확인에 가벼운 엔진을 쓸지: 설정이 auto이고 base 모델이 설치돼 있고, 주 모델이 base가 아닐 때 */
   const useLightWake = () => db.getSettings().voice.wakeModel === 'auto' && whisper.opts.model !== WAKE_MODEL && existsSync(join(modelsDir, WAKE_MODEL));
-  /** 가벼운 엔진 결과가 이 점수 이상인데 호출어가 아니면(애매하면) 주 모델로 다시 확인 */
+  /** 가벼운 엔진은 걸러내기만 한다: 호출어로 들렸거나 이 점수 이상이면(애매하면) 주 모델로 다시 확인.
+   *  (base 모델은 "서비스", "자전거"를 "자비스"로 잘못 듣는 경우가 있어 가벼운 엔진만으로 깨우지 않음) */
   const WAKE_CONFIRM_SCORE = 0.5;
+  /** 가벼운 엔진이 짧게 호출어만 들었고 주 모델도 짧고 비슷하게(이 점수 이상) 들었으면 호출로 인정
+   *  (느리고 낮은 "자비스"를 small이 "잘 비쓰"로 듣는 경우. 긴 문장이나 "서비스 센터…"는 인정하지 않음) */
+  const WAKE_AGREE_SCORE = 0.6;
+  const isShort = (t: string) => t.replace(/[\s.,!?~…]/g, '').length <= 6;
   const wakeStats = { light: 0, confirm: 0, main: 0 };
   const tts = new TtsEngine(opts.ttsPlatform);
   const activeChats = new Set<AbortController>();
@@ -385,8 +390,13 @@ export async function createJarvisServer(opts: ServerOptions) {
           // 1단계: 가벼운 base 모델로 확인 (small보다 약 3배 빠름)
           result = await recognize(wakeEngine);
           wakeStage = 'light';
-          // 2단계: "자비수"처럼 애매하면 주 모델로 다시 확인 (놓치지 않도록)
-          if (!result.wake.found && result.wake.score >= WAKE_CONFIRM_SCORE) { result = await recognize(whisper); wakeStage = 'confirm'; }
+          // 2단계: 호출어로 들렸거나 "자비수"처럼 애매하면 주 모델로 다시 확인 (오감지·놓침 방지)
+          if (result.wake.found || result.wake.score >= WAKE_CONFIRM_SCORE) {
+            const light = result;
+            result = await recognize(whisper);
+            wakeStage = 'confirm';
+            if (!result.wake.found && light.wake.found && isShort(light.text) && isShort(result.text) && result.wake.score >= WAKE_AGREE_SCORE) result = light;
+          }
         } else {
           result = await recognize(whisper);
           if (mode === 'wake') wakeStage = 'main';
