@@ -17,7 +17,8 @@
     "test:e2e": "node scripts/e2e-mobile.mjs",
     "start": "npm run build && electron .",
     "server": "node dist/server.cjs",
-    "dist:win": "npm run build && electron-builder --win --x64 --publish never"
+    "dist:win": "npm run build && electron-builder --win --x64 --publish never",
+    "tts:compare": "node scripts/tts-compare.mjs"
   },
   "build": {
     "appId": "ai.astra.jarvis",

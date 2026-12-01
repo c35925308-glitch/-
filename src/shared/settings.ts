@@ -8,6 +8,8 @@ export interface VoiceSettings {
   voiceName: string;
   /** 음색: deep = 남성 중저음(피치 0.78), low = 약간 낮게(0.88), natural = 원음 */
   pitchPreset: 'deep' | 'low' | 'natural';
+  /** 피치 낮추는 방식: resample = 빠르게 합성 후 늘이기(포먼트도 같이 내려가 굵게), psola = 주기 단위로 다시 붙이기(음색 유지, 발음 또렷) */
+  pitchMethod: 'resample' | 'psola';
   speed: number; // 0.5 ~ 2.0
   pauseSeconds: number; // 문장 중간 대기 시간
   volume: number; // 자비스 출력 볼륨 0 ~ 1 (Windows 전체 볼륨은 건드리지 않음)
@@ -85,6 +87,7 @@ export const DEFAULT_SETTINGS: AllSettings = {
     ttsEngine: 'auto',
     voiceName: '',
     pitchPreset: 'deep',
+    pitchMethod: 'resample',
     speed: 1.0,
     pauseSeconds: 10,
     volume: 1.0,
@@ -145,6 +148,7 @@ export function mergeSection<K extends SettingsSection>(section: K, current: All
     merged.idleToStandbySeconds = clamp(merged.idleToStandbySeconds, 5, 600, def.idleToStandbySeconds);
     if (!['low', 'normal', 'high'].includes(merged.micSensitivity)) merged.micSensitivity = def.micSensitivity;
     if (!['deep', 'low', 'natural'].includes(merged.pitchPreset)) merged.pitchPreset = def.pitchPreset;
+    if (!['resample', 'psola'].includes(merged.pitchMethod)) merged.pitchMethod = def.pitchMethod;
     if (!['auto', 'sapi', 'espeak', 'browser'].includes(merged.ttsEngine)) merged.ttsEngine = def.ttsEngine;
     if (!['auto', 'same'].includes(merged.wakeModel)) merged.wakeModel = def.wakeModel;
     if (!Array.isArray(merged.wakeWords) || !merged.wakeWords.length) merged.wakeWords = def.wakeWords;

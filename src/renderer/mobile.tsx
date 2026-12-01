@@ -202,7 +202,7 @@ function Main({ token, onRevoked }: { token: string; onRevoked: () => void }) {
 
       {dialog === 'settings' && (
         <Modal title="음성 · 디자인 설정" onClose={() => setDialog(null)}>
-          <VoiceControls v={s.voice} voices={voices} save={(p) => save('voice', p)} onPreview={() => engine.speak('안녕하세요. 저는 자비스입니다.')} />
+          <VoiceControls v={s.voice} voices={voices} save={(p) => save('voice', p)} onPreview={(p) => engine.speak('안녕하세요. 저는 자비스입니다.', p)} />
           <ThemeControls t={s.theme} save={(p) => save('theme', p)} />
           <div className="row"><button className="small" onClick={() => engine.speak(GUIDE_TEXT)}>❓ 사용법 다시 듣기</button></div>
           <p className="subtitle">설정은 PC와 자동으로 동기화됩니다.</p>
