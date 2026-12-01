@@ -150,12 +150,14 @@ const HALLUCINATIONS = [
 ];
 
 export function stripHallucinations(text: string): string {
-  let t = text;
+  // 출력이 중간에 잘려 생긴 깨진 글자(�) 제거
+  let t = text.replace(/\uFFFD+/g, ' ');
   for (const h of HALLUCINATIONS) {
     const re = new RegExp(h.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
     t = t.replace(re, ' ');
   }
-  t = t.replace(/\[[^\]]*\]|\([^)]*음악[^)]*\)|♪+/g, ' ');
+  // [음악], (박수), (시청해 주시기 바랍니다) 같은 whisper의 괄호 주석은 사용자가 한 말이 아니므로 제거
+  t = t.replace(/\[[^\]]*\]|\([^)]*\)|（[^）]*）|♪+/g, ' ');
   return normalizeSpaces(t);
 }
 

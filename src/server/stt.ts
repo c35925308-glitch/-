@@ -4,6 +4,7 @@ import { createWriteStream, existsSync, readdirSync, renameSync, statSync, unlin
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { WHISPER_MODELS } from '../shared/models';
+import { loadavg } from 'node:os';
 import { join } from 'node:path';
 
 export interface SttStatus { ok: boolean; engine: 'whisper.cpp' | 'none'; detail: string; model?: string }
@@ -72,7 +73,8 @@ export class WhisperEngine {
       const proc = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
       this.proc = proc;
       let errBuf = '';
-      proc.stderr?.on('data', (d) => { errBuf = (errBuf + d.toString()).slice(-2000); });
+      this.restarts++;
+      proc.stderr?.on('data', (d) => { errBuf = (errBuf + d.toString()).slice(-2000); this.serverLog = errBuf; });
       // 이전 프로세스의 종료가 새로 시작한 프로세스를 지우지 않도록 자기 자신일 때만 정리
       proc.on('exit', (code) => { if (this.proc === proc) { this.lastError = `음성 인식 엔진 종료 (code ${code}) ${errBuf.split('\n').slice(-3).join(' ')}`; this.proc = null; this.runningModel = null; } });
       const t0 = Date.now();
@@ -98,15 +100,17 @@ export class WhisperEngine {
    * (닫힌 화면이 남긴 요청이 쌓여 다음 "자비스" 인식이 수십 초 늦어지는 것을 막음)
    */
   transcribe(wav: Uint8Array, prompt: string, audioSeconds = 0, signal?: AbortSignal): Promise<string> {
+    const queuedAt = Date.now();
     const run = this.queue.then(() => {
       if (signal?.aborted) throw Object.assign(new Error('요청이 취소되었습니다'), { name: 'AbortError' });
+      this.pendingMeta = { waitMs: Date.now() - queuedAt, loadStart: +loadavg()[0].toFixed(2) };
       return this.transcribeNow(wav, prompt, audioSeconds, signal);
     });
     this.queue = run.catch(() => {});
     return run;
   }
 
-  private async transcribeNow(wav: Uint8Array, prompt: string, audioSeconds: number, signal?: AbortSignal): Promise<string> {
+  private async transcribeNow(wav: Uint8Array, prompt: string, audioSeconds: number, signal?: AbortSignal, retried = false): Promise<string> {
     await this.ensureRunning();
     const t0 = Date.now();
     const fd = new FormData();
@@ -114,14 +118,40 @@ export class WhisperEngine {
     fd.append('language', 'ko');
     fd.append('response_format', 'json');
     fd.append('temperature', '0.0');
+    // 온도 대체(fallback)는 켜 두되 후보는 1개만: 반복 환각("자비스 자비스 자비스…")에서 다시 해석할 수 있고,
+    // 잡음에서 후보 5개씩 다시 해석하느라 오래 걸리지 않는다 (측정: 잡음 5초 → 기본 7.5초, best_of 1은 2.7초)
     fd.append('temperature_inc', '0.2');
+    fd.append('best_of', '1');
     fd.append('no_timestamps', 'true');
     fd.append('suppress_nst', 'true');
     if (prompt) fd.append('prompt', prompt.slice(0, 400));
-    const r = await fetch(this.opts.url + '/inference', { method: 'POST', body: fd, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(60000)]) : AbortSignal.timeout(60000) });
+    // 감시: 음성 길이에 비해 너무 오래 걸리면(최소 8초, 음성 길이의 6배) 중단하고 whisper-server를 다시 시작한다.
+    // 처리 중인 요청은 whisper-server 안에서 취소할 수 없어, 그대로 두면 다음 "자비스"까지 늦어진다.
+    // 느린 PC에서도 정상 인식을 끊지 않도록 이 PC에서 잰 평균 처리 시간의 2.5배까지 기다린다
+    const avgMs = this.recent.length ? this.recent.filter((x) => !x.timedOut).reduce((a, x) => a + x.ms, 0) / Math.max(1, this.recent.filter((x) => !x.timedOut).length) : 0;
+    const budgetMs = Math.round(Math.max(this.minBudgetMs, audioSeconds * 8000, avgMs * 2.5)); // AbortSignal.timeout은 정수만 허용
+    const watchdog = AbortSignal.timeout(budgetMs);
+    let r: Response;
+    try {
+      r = await fetch(this.opts.url + '/inference', { method: 'POST', body: fd, signal: signal ? AbortSignal.any([signal, watchdog]) : watchdog });
+    } catch (e) {
+      if (watchdog.aborted) {
+        this.timeouts++;
+        this.note({ ms: Date.now() - t0, audioSeconds, promptChars: prompt.length, timedOut: true, retried });
+        await this.restart();
+        // 반복 환각은 힌트(prompt) 때문에 생기는 경우가 많다 → 힌트 없이 한 번만 다시 인식
+        // (힌트가 없으면 "차비스"처럼 들려도 개인 발음 사전이 "자비스"로 고친다)
+        if (!retried && !signal?.aborted) return this.transcribeNow(wav, '', audioSeconds, signal, true);
+        throw new Error('음성 인식 시간 초과 (엔진을 다시 시작했습니다)');
+      }
+      // 요청한 쪽이 끊겼는데 whisper-server는 계속 계산 중 → 다음 인식이 그만큼 밀리므로 엔진을 다시 시작해 실제로 취소한다
+      if (signal?.aborted) { this.cancelledInFlight++; await this.restart(); }
+      throw e;
+    }
     if (!r.ok) throw new Error('음성 인식 실패: HTTP ' + r.status);
     const j = (await r.json()) as { text?: string; error?: string };
     if (j.error) throw new Error('음성 인식 실패: ' + j.error);
+    this.note({ ms: Date.now() - t0, audioSeconds, promptChars: prompt.length, timedOut: false, retried, text: (j.text ?? '').trim().slice(0, 40) });
     if (audioSeconds >= 0.8) {
       const model = this.runningModel ?? this.opts.model;
       const s = this.stats.get(model) ?? { count: 0, totalRtf: 0 };
@@ -129,6 +159,32 @@ export class WhisperEngine {
       this.stats.set(model, s);
     }
     return (j.text ?? '').replace(/\s+/g, ' ').trim();
+  }
+
+  /** 감시 기준 최소 시간 (테스트에서 줄일 수 있음) */
+  minBudgetMs = 15000;
+  /** 최근 인식 기록 (진단용, 최대 20개) */
+  recent: Array<{ at: number; ms: number; audioSeconds: number; promptChars: number; timedOut: boolean; retried: boolean; text?: string; waitMs?: number; loadStart?: number; loadEnd?: number; restarts?: number }> = [];
+  /** 엔진을 (다시) 시작한 횟수, whisper-server 출력 마지막 부분 (진단용) */
+  restarts = 0;
+  serverLog = '';
+  private pendingMeta: { waitMs: number; loadStart: number } | null = null;
+  private note(x: { ms: number; audioSeconds: number; promptChars: number; timedOut: boolean; retried: boolean; text?: string }) {
+    this.recent.push({ at: Date.now(), ...x, waitMs: this.pendingMeta?.waitMs, loadStart: this.pendingMeta?.loadStart, loadEnd: +loadavg()[0].toFixed(2), restarts: this.restarts });
+    if (this.recent.length > 20) this.recent.shift();
+  }
+  timeouts = 0;
+  /** 처리 중에 연결이 끊겨 엔진을 다시 시작한 횟수 */
+  cancelledInFlight = 0;
+
+  /** 직접 실행한 whisper-server를 끄고 다시 켠다 (외부에서 실행된 서버는 건드리지 않음) */
+  async restart() {
+    if (!this.proc) return;
+    const old = this.proc;
+    this.stop();
+    await new Promise<void>((r) => { if (old.exitCode !== null || old.signalCode !== null) r(); else old.once('exit', () => r()); setTimeout(r, 3000); });
+    for (let k = 0; k < 20 && (await this.ping()); k++) await new Promise((r) => setTimeout(r, 150));
+    await this.ensureRunning().catch(() => {});
   }
 
   statsList() { return [...this.stats].map(([model, s]) => ({ model, count: s.count, avgRtf: s.totalRtf / s.count })); }

@@ -223,3 +223,11 @@ describe('명령어가 들어 있는 새 질문', () => {
     expect(parseCommand('지금 볼륨 올려')?.intent).toBe('volume_up');
   });
 });
+
+describe('whisper 괄호 주석 제거', () => {
+  it('사용자가 한 말이 아닌 주석', () => {
+    expect(stripHallucinations('(시청해 주시기 바랍니다)')).toBe('');
+    expect(stripHallucinations('(박수) 안녕하세요')).toBe('안녕하세요');
+    expect(stripHallucinations('날씨 알려줘 (끝)')).toBe('날씨 알려줘');
+  });
+});

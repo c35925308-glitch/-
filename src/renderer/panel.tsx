@@ -6,10 +6,11 @@ import { JarvisApi } from './engine/api';
 import { JarvisEngine } from './engine/conversation';
 import { mountLogo, LOGO_CSS } from './ui/logo-widget';
 import { DEFAULT_SETTINGS, type AllSettings } from '../shared/settings';
+import { GUIDE_TEXT } from '../shared/a11y';
 import type { DictEntry } from '../shared/korean';
 import {
   useToast, Modal, VoiceControls, ThemeControls, DictionaryDialog, RecognitionTestDialog, EnrollDialog,
-  PronunciationTuneDialog, HistoryView, TextAsk, Slider, Toggle, Seg, ModelPanel, AssistantCard, MemoryCard,
+  PronunciationTuneDialog, HistoryView, TextAsk, Slider, Toggle, Seg, ModelPanel, AssistantCard, MemoryCard, useA11yTheme,
 } from './ui/components';
 
 const desk = window.jarvisDesktop;
@@ -80,6 +81,7 @@ function App() {
     return () => { conn.close(); clearInterval(t); offs.forEach((f) => f()); };
   }, [api, engine]);
 
+  useA11yTheme(s.theme);
   useEffect(() => { logo.current?.setTheme(s.theme); document.documentElement.style.setProperty('--c', s.theme.color); }, [s.theme]);
 
   const save = async <K extends keyof AllSettings>(section: K, patch: Partial<AllSettings[K]>) => {
@@ -105,6 +107,7 @@ function App() {
 
   return (
     <div className="app">
+      <a className="skip" href="#main-buttons">주요 버튼으로 건너뛰기</a>
       <div className="header">
         <div className="jlogo" ref={logoRef} aria-hidden="true" />
         <div style={{ flex: 1 }}>
@@ -128,7 +131,7 @@ function App() {
         </div>
       )}
 
-      <div className="card">
+      <div className="card" id="main-buttons" tabIndex={-1}>
         <h2>자비스</h2>
         <div className="grid">
           <button className="big" onClick={() => cmd('start')}>▶ 자비스 실행</button>
@@ -139,6 +142,7 @@ function App() {
           <button className="big" onClick={() => sys('overlay:set-mode', 'hidden')}>🙈 홀로그램 숨기기</button>
           <button className="big" onClick={() => sys('overlay:set-mode', 'fullscreen')}>⛶ 전체 화면</button>
           <button className="big" onClick={() => sys('overlay:set-mode', 'widget')}>◉ 작은 화면</button>
+          <button className="big" onClick={() => cmd('speak', { text: GUIDE_TEXT })}>❓ 사용법 듣기</button>
           <button className="big danger wide" onClick={() => { api.emergencyStop().catch(() => {}); desk?.send('emergency-stop'); engine.emergencyStop(); toast.show('긴급 정지: 마이크와 음성 출력을 멈췄습니다'); }}>⛔ 긴급 정지</button>
         </div>
         <TextAsk onAsk={(t) => cmd('ask', { text: t })} />

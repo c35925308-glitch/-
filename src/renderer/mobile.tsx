@@ -7,7 +7,8 @@ import { JarvisEngine, STATE_LABEL, type JarvisState } from './engine/conversati
 import { Hologram } from './ui/hologram';
 import { DEFAULT_SETTINGS, type AllSettings } from '../shared/settings';
 import type { DictEntry } from '../shared/korean';
-import { useToast, Modal, VoiceControls, ThemeControls, DictionaryDialog, RecognitionTestDialog, EnrollDialog, PronunciationTuneDialog, HistoryView, TextAsk, AssistantCard, MemoryCard } from './ui/components';
+import { GUIDE_TEXT } from '../shared/a11y';
+import { useToast, Modal, VoiceControls, ThemeControls, DictionaryDialog, RecognitionTestDialog, EnrollDialog, PronunciationTuneDialog, HistoryView, TextAsk, AssistantCard, MemoryCard, useA11yTheme } from './ui/components';
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
 
@@ -66,6 +67,8 @@ function Main({ token, onRevoked }: { token: string; onRevoked: () => void }) {
   const [memos, setMemos] = useState<any[]>([]);
   const [memories, setMemories] = useState<any[]>([]);
   const startedRef = useRef(false);
+  const [guiding, setGuiding] = useState(false);
+  useA11yTheme(s.theme);
 
   useEffect(() => {
     holo.current = new Hologram(canvas.current!, { levels: () => engine.getLevels(), spectrum: () => engine.audio.spectrum() }, DEFAULT_SETTINGS.theme);
@@ -125,6 +128,9 @@ function Main({ token, onRevoked }: { token: string; onRevoked: () => void }) {
       await engine.micOn();
       setStarted(true);
       startedRef.current = true;
+      let guided = false;
+      try { guided = !!localStorage.getItem('jarvis-guided'); localStorage.setItem('jarvis-guided', '1'); } catch { /* */ }
+      if (!guided && params.get('listen') !== '1' && !params.has('noguide')) { setGuiding(true); engine.speak(GUIDE_TEXT).finally(() => { setGuiding(false); if (engine.state === 'speaking') engine.standby(false); }); }
       if (params.get('listen') === '1') { window.history.replaceState(null, '', location.pathname); await engine.wake(); }
     } catch (e: any) { toast.show('마이크를 켤 수 없습니다: ' + e.message); }
   };
@@ -161,6 +167,7 @@ function Main({ token, onRevoked }: { token: string; onRevoked: () => void }) {
         </div>
       </div>
       <div style={{ minHeight: 64, textAlign: 'center', fontSize: 22, padding: '0 8px' }} aria-live="polite">{sub}</div>
+      {guiding && <button className="big" style={{ width: '100%', marginBottom: 12 }} onClick={() => { engine.interruptSpeech(); setGuiding(false); }}>⏭ 안내 건너뛰기</button>}
       {health && !health.ai?.ok && <div className="notice">⚠ {health.ai.detail}</div>}
       {health && !health.stt?.ok && <div className="notice">⚠ {health.stt.detail}</div>}
 
@@ -197,6 +204,7 @@ function Main({ token, onRevoked }: { token: string; onRevoked: () => void }) {
         <Modal title="음성 · 디자인 설정" onClose={() => setDialog(null)}>
           <VoiceControls v={s.voice} voices={voices} save={(p) => save('voice', p)} onPreview={() => engine.speak('안녕하세요. 저는 자비스입니다.')} />
           <ThemeControls t={s.theme} save={(p) => save('theme', p)} />
+          <div className="row"><button className="small" onClick={() => engine.speak(GUIDE_TEXT)}>❓ 사용법 다시 듣기</button></div>
           <p className="subtitle">설정은 PC와 자동으로 동기화됩니다.</p>
         </Modal>
       )}

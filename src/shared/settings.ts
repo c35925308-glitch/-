@@ -33,6 +33,10 @@ export interface ThemeSettings {
   glow: number; // 0 ~ 1
   rotationSpeed: number; // 0 ~ 3
   particles: boolean;
+  /** 아주 큰 글씨 (글자 1.4배, 버튼 1.3배) */
+  largeText: boolean;
+  /** 고대비 (검은 바탕, 흰 글씨, 노란 강조) */
+  highContrast: boolean;
 }
 
 export interface DesktopSettings {
@@ -94,7 +98,7 @@ export const DEFAULT_SETTINGS: AllSettings = {
     idleToStandbySeconds: 40,
     whisperModel: 'ggml-small.bin',
   },
-  theme: { color: '#38bdf8', logoScale: 0.9, glow: 1.0, rotationSpeed: 1.0, particles: true },
+  theme: { color: '#38bdf8', logoScale: 0.9, glow: 1.0, rotationSpeed: 1.0, particles: true, largeText: false, highContrast: false },
   desktop: {
     autoLaunch: true,
     widgetSize: 180,
@@ -147,6 +151,7 @@ export function mergeSection<K extends SettingsSection>(section: K, current: All
     merged.logoScale = clamp(merged.logoScale, 0.3, 1, def.logoScale);
     merged.glow = clamp(merged.glow, 0, 1, def.glow);
     merged.rotationSpeed = clamp(merged.rotationSpeed, 0, 3, def.rotationSpeed);
+    for (const k of ['particles', 'largeText', 'highContrast']) merged[k] = typeof merged[k] === 'boolean' ? merged[k] : def[k];
   }
   if (section === 'desktop') {
     merged.widgetSize = clamp(merged.widgetSize, 100, 400, def.widgetSize);

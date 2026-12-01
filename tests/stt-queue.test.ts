@@ -12,6 +12,7 @@ let srv: JarvisServer;
 let whisper: http.Server;
 let dir: string;
 const processed: number[] = [];
+const bodies: string[] = [];
 
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'jarvis-sttq-'));
@@ -24,6 +25,7 @@ beforeAll(async () => {
     req.on('end', () => {
       busy = busy.then(() => new Promise<void>((done) => setTimeout(() => {
         const size = Buffer.concat(chunks).length;
+        bodies.push(Buffer.concat(chunks).toString('latin1'));
         processed.push(size);
         res.end(JSON.stringify({ text: '안녕하세요' }));
         done();
@@ -60,5 +62,31 @@ describe('음성 인식 차례 관리', () => {
     // whisper는 A와 C만 처리 (B는 건너뜀) → 약 1.2초 (B까지 처리했다면 1.8초 이상)
     expect(processed).toHaveLength(2);
     expect(Date.now() - t0).toBeLessThan(1700);
+  });
+
+  it('온도 대체는 후보 1개로만 (반복 환각 회복 + 잡음에서 빠르게)', () => {
+    expect(bodies.length).toBeGreaterThan(0);
+    for (const b of bodies) {
+      expect(/name="temperature_inc"\r\n\r\n0\.2\r\n/.test(b), 'temperature_inc=0.2').toBe(true);
+      expect(/name="best_of"\r\n\r\n1\r\n/.test(b), 'best_of=1').toBe(true);
+    }
+  });
+});
+
+describe('whisper 힌트(prompt)', () => {
+  it('호출어 확인에는 힌트 없음, 일반 인식 힌트에는 "자비스"를 넣지 않음 (반복 환각 방지)', async () => {
+    srv.db.addDictionary('날시', '날씨');
+    srv.db.addDictionary('차비수', '자비스');
+    const wav = encodeWav({ sampleRate: 16000, samples: new Float32Array(16000).map((_, i) => Math.sin(i / 5) * 0.3) });
+    const post = (mode: string) => fetch(srv.desktopUrl + '/api/stt?mode=' + mode, { method: 'POST', body: wav as any, headers: { 'x-jarvis-token': srv.desktopToken, 'content-type': 'audio/wav' } });
+    const n0 = bodies.length;
+    await (await post('wake')).json();
+    expect(bodies[n0]).not.toContain('name="prompt"');
+    await (await post('utterance')).json();
+    const m = bodies[n0 + 1].match(/name="prompt"\r\n\r\n([^\r]*)\r\n/);
+    expect(m).not.toBeNull();
+    const prompt = Buffer.from(m![1], 'latin1').toString('utf8');
+    expect(prompt).toContain('날씨');
+    expect(prompt).not.toContain('자비스');
   });
 });
