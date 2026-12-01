@@ -178,7 +178,8 @@ export class JarvisDB {
   recentHistory(limit: number): HistoryRow[] {
     return this.all<HistoryRow>('SELECT id, role, text, ts, source FROM history ORDER BY id DESC LIMIT ?', [limit]).reverse();
   }
-  clearHistory() { this.run('DELETE FROM history'); }
+  /** 대화 기록을 지우면 음성 인식 기록(들은 말 원문)도 함께 지운다 */
+  clearHistory() { this.run('DELETE FROM history'); this.run('DELETE FROM recognition_log'); }
   historyCount(): number { return this.get<{ n: number }>('SELECT COUNT(*) AS n FROM history')!.n; }
   /** 최근 keep개를 뺀 오래된 기록 */
   olderHistory(keep: number): HistoryRow[] { return this.all<HistoryRow>('SELECT id, role, text, ts, source FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY id DESC LIMIT ?) ORDER BY id', [keep]); }
@@ -209,6 +210,8 @@ export class JarvisDB {
   }
   logRecognition(raw: string, corrected: string) {
     this.run('INSERT INTO recognition_log(raw, corrected, ts) VALUES (?,?,?)', [raw, corrected, Date.now()]);
+    // 발음 학습에 필요한 최근 500개만 보관 (들은 말 원문이 끝없이 쌓이지 않게)
+    this.run('DELETE FROM recognition_log WHERE id <= (SELECT MAX(id) FROM recognition_log) - 500');
   }
   recentRecognitions(limit = 30) {
     return this.all<{ id: number; raw: string; corrected: string; ts: number }>('SELECT * FROM recognition_log ORDER BY id DESC LIMIT ?', [limit]);

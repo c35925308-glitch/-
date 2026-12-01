@@ -151,6 +151,8 @@ export function mergeSection<K extends SettingsSection>(section: K, current: All
     if (!['resample', 'psola'].includes(merged.pitchMethod)) merged.pitchMethod = def.pitchMethod;
     if (!['auto', 'sapi', 'espeak', 'browser'].includes(merged.ttsEngine)) merged.ttsEngine = def.ttsEngine;
     if (!['auto', 'same'].includes(merged.wakeModel)) merged.wakeModel = def.wakeModel;
+    // 모델 파일 이름만 허용 (폴더 경로로 다른 파일을 가리키지 못하게)
+    if (typeof merged.whisperModel !== 'string' || !/^ggml-[\w.-]+\.bin$/.test(merged.whisperModel)) merged.whisperModel = (current as any).whisperModel && /^ggml-[\w.-]+\.bin$/.test((current as any).whisperModel) ? (current as any).whisperModel : def.whisperModel;
     if (!Array.isArray(merged.wakeWords) || !merged.wakeWords.length) merged.wakeWords = def.wakeWords;
     merged.language = 'ko-KR';
   }

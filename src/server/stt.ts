@@ -197,6 +197,7 @@ export class WhisperEngine {
 
   /** 모델 변경: 직접 실행한 whisper-server를 새 모델로 다시 시작 */
   async switchModel(model: string) {
+    if (!/^ggml-[\w.-]+\.bin$/.test(model)) throw new Error('모델 파일 이름이 올바르지 않습니다');
     if (!existsSync(join(this.opts.modelsDir, model))) throw new Error('설치되지 않은 모델입니다: ' + model);
     // 시작 중인 엔진이 있으면 먼저 끝나기를 기다린다
     if (this.starting) await this.starting.catch(() => {});
