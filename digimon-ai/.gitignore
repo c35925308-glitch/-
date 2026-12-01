@@ -1,0 +1,9 @@
+node_modules
+dist/
+release/
+*.log
+smoke*.json
+backup/
+# 최상위 .gitignore의 data/ 규칙을 이 폴더에서는 해제 (초기 DB·자료 양식은 배포 파일)
+!data/
+data/tessdata/

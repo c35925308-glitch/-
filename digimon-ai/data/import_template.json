@@ -1,0 +1,52 @@
+{
+  "설명": "실제 게임에서 확인한 자료만 입력하세요. 가져오면 같은 종류의 예시(SAMPLE) 데이터는 지워지고 '사용자 확인 자료'로 표시됩니다. 이 설명 항목은 지워도 됩니다.",
+  "huntingGrounds": [
+    {
+      "name": "사냥터 이름",
+      "area": "지역 이름",
+      "minLevel": 30,
+      "maxLevel": 40,
+      "note": "확인한 출처/날짜",
+      "monsters": [
+        {
+          "name": "몬스터 이름",
+          "level": 33,
+          "exp": 2500,
+          "hp": 18000,
+          "danger": 1,
+          "aggressive": false
+        }
+      ]
+    }
+  ],
+  "quests": [
+    {
+      "name": "퀘스트 이름",
+      "minLevel": 30,
+      "expReward": 50000,
+      "estMinutes": 15,
+      "daily": true
+    }
+  ],
+  "dungeons": [
+    {
+      "name": "던전 이름",
+      "minLevel": 40,
+      "recommendedPower": 15000,
+      "bossDanger": 3,
+      "expReward": 300000,
+      "estMinutes": 20,
+      "dailyLimit": 2
+    }
+  ],
+  "expTable": [
+    {
+      "level": 30,
+      "requiredExp": 1000000
+    },
+    {
+      "level": 31,
+      "requiredExp": 1100000
+    }
+  ]
+}

@@ -1,0 +1,105 @@
+{
+  "name": "astra-digimon-ai",
+  "productName": "ASTRA DIGIMON AI",
+  "version": "4.0.0",
+  "description": "ASTRA DIGIMON AI 4.0 - 디지몬 마스터즈 레벨업 화면 분석·전략·통계 관리 프로그램",
+  "main": "dist/main.cjs",
+  "private": true,
+  "license": "MIT",
+  "author": "ASTRA DIGIMON AI",
+  "scripts": {
+    "build:renderer": "vite build",
+    "build:main": "node scripts/build-main.mjs",
+    "build": "npm run build:renderer && npm run build:main",
+    "seed-db": "node scripts/seed-db.mjs",
+    "prepare-assets": "node scripts/prepare-assets.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "smoke": "node scripts/smoke.mjs",
+    "start": "npm run build && electron .",
+    "dist:win": "npm run prepare-assets && npm run build && npm run seed-db && electron-builder --win --x64 --publish never"
+  },
+  "build": {
+    "appId": "ai.astra.digimon",
+    "productName": "ASTRA DIGIMON AI",
+    "executableName": "ASTRA_DIGIMON_AI",
+    "files": [
+      "dist/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "config.json",
+        "to": "config.json"
+      },
+      {
+        "from": "data",
+        "to": "data",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "assets",
+        "to": "assets",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "asar": true,
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "requestedExecutionLevel": "asInvoker",
+      "signAndEditExecutable": false,
+      "artifactName": "ASTRA_DIGIMON_AI_win_x64.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "ASTRA DIGIMON AI",
+      "artifactName": "ASTRA_DIGIMON_AI_Setup_${version}.${ext}"
+    }
+  },
+  "devDependencies": {
+    "@tesseract.js-data/eng": "^1.0.0",
+    "@tesseract.js-data/kor": "^1.0.0",
+    "@types/node": "^22.20.7",
+    "@types/react": "^18.3.32",
+    "@types/react-dom": "^18.3.7",
+    "@types/sql.js": "^1.16.1",
+    "@vitejs/plugin-react": "^4.7.0",
+    "electron": "^45.5.0",
+    "electron-builder": "^25.1.8",
+    "esbuild": "^0.24.2",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "typescript": "^5.9.3",
+    "vite": "^5.4.21",
+    "vitest": "^2.1.9"
+  },
+  "dependencies": {
+    "@techstark/opencv-js": "^4.10.0-release.1",
+    "sql.js": "^1.17.0",
+    "tesseract.js": "^5.1.1"
+  }
+}
