@@ -6,10 +6,15 @@ import { createJarvisServer, type JarvisServer } from '../server/server';
 import { applyWallpaper, restoreWallpaper } from './wallpaper';
 import type { AllSettings } from '../shared/settings';
 import { isOwnUrl } from '../shared/security';
+import { spawn } from 'node:child_process';
+import { writeInstallerScript } from '../server/updater';
+import { VERSION } from '../server/server';
 
 const args = process.argv.slice(1);
 const SERVER_ONLY = args.includes('--server-only');
 const START_HIDDEN = args.includes('--hidden');
+const AFTER_UPDATE = args.includes('--after-update');
+const UPDATE_FAILED = args.includes('--update-failed');
 const SMOKE_TEST = args.includes('--smoke-test');
 
 app.setName('ASTRA JARVIS AI');
@@ -191,6 +196,49 @@ function smokeLog(line: string) {
   if (process.env.JARVIS_SMOKE_OUT) { try { require('node:fs').appendFileSync(process.env.JARVIS_SMOKE_OUT, line + '\n', 'utf8'); } catch { /* */ } }
 }
 
+// ---------- 업데이트 설치 (Windows EXE에서만) ----------
+const updatesDir = () => join(USER, 'updates');
+function previousExePath() { return app.isPackaged && process.platform === 'win32' ? exePath().replace(/\.exe$/i, '.previous.exe') : null; }
+function runUpdateHelper(extra: string[]) {
+  const script = writeInstallerScript(updatesDir());
+  const p = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script, '-WaitPid', String(process.pid), '-Target', exePath(), '-Log', join(updatesDir(), 'update-log.txt'), ...extra], { detached: true, stdio: 'ignore', windowsHide: true });
+  p.unref();
+  quitting = true;
+  setTimeout(() => app.quit(), 300);
+}
+function installUpdate() {
+  if (!app.isPackaged || process.platform !== 'win32') return { message: '업데이트 설치는 Windows용 자비스(EXE)에서만 할 수 있습니다' };
+  const st = srv.updater.status();
+  if (st.state !== 'ready' || !st.latest) throw new Error('먼저 새 버전을 내려받으세요');
+  const file = srv.updater.verifyReady(st.latest.size);
+  srv.db.setMeta('pendingUpdate', JSON.stringify({ from: VERSION, to: st.latest.version }));
+  srv.db.flush();
+  runUpdateHelper(['-NewExe', file, '-Marker', join(updatesDir(), `started-${st.latest.version}.txt`)]);
+  return { message: `자비스를 껐다가 ${st.latest.version} 버전으로 다시 켭니다` };
+}
+function rollbackUpdate() {
+  const prev = previousExePath();
+  if (!prev || !existsSync(prev)) return { message: '되돌릴 이전 버전이 없습니다' };
+  runUpdateHelper(['-Mode', 'rollback']);
+  return { message: '이전 버전으로 되돌리고 다시 켭니다' };
+}
+/** 업데이트 후 첫 실행: 정상 시작 표시를 남겨 도우미가 이전 버전으로 되돌리지 않게 한다 */
+function afterUpdateCheck() {
+  const pending = srv.db.getMeta('pendingUpdate');
+  if (!pending) return;
+  const { from, to } = JSON.parse(pending);
+  if (UPDATE_FAILED) { srv.updater.recordFailed(from, to); srv.db.setMeta('pendingUpdate', ''); return; }
+  if (!AFTER_UPDATE) return;
+  // 위젯이 보이고 서버가 응답하면 정상으로 본다
+  setTimeout(async () => {
+    const ok = !!overlay && !overlay.isDestroyed() && overlay.isVisible() && (await fetch(srv.desktopUrl + '/api/ping').then((r) => r.ok).catch(() => false));
+    if (!ok) return;
+    mkdirSync(updatesDir(), { recursive: true });
+    srv.updater.markStarted(VERSION, join(updatesDir(), `started-${VERSION}.txt`), from);
+    srv.db.setMeta('pendingUpdate', '');
+  }, 5000);
+}
+
 function exePath() { return process.env.PORTABLE_EXECUTABLE_FILE || process.execPath; }
 
 function setAutoLaunch(enabled: boolean) {
@@ -248,6 +296,8 @@ function registerIpc() {
   on('tray:menu', () => trayMenu().popup());
   on('emergency-stop', () => emergencyStop());
   handle('engine:get-state', () => engineState);
+  handle('update:install', () => installUpdate());
+  handle('update:rollback', () => rollbackUpdate());
   handle('overlay:set-mode', (_e, m) => { if (!MODES.includes(m)) throw new Error('알 수 없는 화면 모드'); setMode(m); return { message: m === 'hidden' ? '홀로그램을 숨겼습니다 (음성 호출은 계속 동작)' : undefined }; });
   handle('desktop:displays', () => screen.getAllDisplays().map((d) => ({ id: d.id, width: d.size.width, height: d.size.height, primary: d.id === screen.getPrimaryDisplay().id })));
   handle('desktop:autolaunch-get', () => app.getLoginItemSettings({ path: exePath(), args: ['--hidden'] }).openAtLogin);
@@ -300,6 +350,7 @@ async function main() {
     desktopPort: 0,
     whisperUrl: process.env.WHISPER_URL,
     log: (...a) => console.log('[server]', ...a),
+    previousExe: () => { const p = previousExePath(); return p && existsSync(p) ? p : null; },
   });
   registerIpc();
 
@@ -342,6 +393,7 @@ async function main() {
     srv.db.setMeta('firstRunDone', String(Date.now()));
   }
   if (!START_HIDDEN) openPanel();
+  afterUpdateCheck();
 
   if (SMOKE_TEST) {
     // 자동 실행 테스트: 창과 서버가 정상인지 확인 후 결과 출력

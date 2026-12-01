@@ -695,3 +695,60 @@ export function DataDialog({ api, onClose, toast }: { api: JarvisApi; onClose: (
   );
 }
 const RESET_TEXT = '모든 데이터 초기화';
+
+/** 업데이트 알림 (PC 전용): 켤지 묻기 → 새 버전 알림 → 사용자가 누를 때만 내려받기·설치 */
+export function UpdateCard({ api, toast, invoke }: { api: JarvisApi; toast: (m: string) => void; invoke?: (ch: string) => Promise<any> }) {
+  const [st, setSt] = useState<any>(null);
+  const [notes, setNotes] = useState(false);
+  const [later, setLater] = useState('');
+  const load = () => api.updateStatus().then(setSt).catch(() => {});
+  useEffect(() => { load(); }, []); // eslint-disable-line
+  useEffect(() => { if (st?.state !== 'downloading') return; const t = setInterval(load, 1000); return () => clearInterval(t); }, [st?.state]); // eslint-disable-line
+  if (!st) return null;
+  const err = (e: any) => toast(e.message);
+  const run = (p: Promise<any>) => p.then(setSt, err);
+  const v = st.latest?.version;
+  const mb = (n: number) => (n / 1048576).toFixed(1) + 'MB';
+  const lu = st.lastUpdate;
+  return (
+    <div className="card" aria-live="polite">
+      <h2>업데이트</h2>
+      {lu && Date.now() - lu.at < 7 * 86400000 && (
+        <div className={lu.ok ? 'notice' : 'error'}>{lu.ok ? `${lu.from} → ${lu.to} 업데이트를 마쳤습니다.` : `${lu.to} 버전이 정상으로 시작하지 않아 ${lu.from} 버전으로 되돌렸습니다.`}</div>
+      )}
+      {st.setting === 'unset' && (
+        <>
+          <p>새 버전이 나오면 알려 드릴까요? 하루 한 번 GitHub에 <b>최신 버전 번호만</b> 물어봅니다. 대화·음성·기기 정보는 보내지 않고, 설치는 직접 누를 때만 합니다.</p>
+          <div className="row"><button className="big" onClick={() => run(api.updateSetting(true))}>알림 켜기</button><button className="big" onClick={() => run(api.updateSetting(false))}>켜지 않기</button></div>
+        </>
+      )}
+      {st.setting !== 'unset' && (
+        <div className="row">
+          <label>현재 버전 {st.current}</label>
+          <span style={{ flex: 1 }} className="subtitle">{st.setting === 'on' ? '하루 한 번 새 버전 확인' : '자동 확인 꺼짐'}{st.lastCheck ? ` · 마지막 확인 ${new Date(st.lastCheck).toLocaleString('ko-KR')}` : ''}</span>
+          <button className="small" onClick={() => run(api.updateSetting(st.setting !== 'on'))}>{st.setting === 'on' ? '자동 확인 끄기' : '자동 확인 켜기'}</button>
+          <button className="small" disabled={st.state === 'checking' || st.state === 'downloading'} onClick={() => run(api.updateCheck())}>지금 확인</button>
+        </div>
+      )}
+      {st.state === 'latest' && <p className="subtitle">최신 버전을 쓰고 있습니다.</p>}
+      {st.state === 'checking' && <p className="subtitle">확인 중…</p>}
+      {(st.state === 'available' || st.state === 'downloading' || st.state === 'ready') && v && later !== v && (
+        <div className="notice" role="status">
+          <p style={{ fontSize: '1.2em' }}><b>새 버전 {v}이(가) 있습니다</b> {st.latest.size ? `(${mb(st.latest.size)})` : ''}</p>
+          {notes && <pre style={{ whiteSpace: 'pre-wrap', maxHeight: 240, overflow: 'auto' }}>{st.latest.notes || '바뀐 점 설명이 없습니다.'}</pre>}
+          {st.state === 'downloading' && <div className="row"><label>내려받는 중</label><div className="meter" aria-label="내려받기 진행"><i style={{ width: `${st.progress?.total ? Math.round((st.progress.received / st.progress.total) * 100) : 0}%` }} /></div><button className="small" onClick={() => run(api.updateCancel())}>취소</button></div>}
+          <div className="row">
+            <button className="big" onClick={() => setNotes(!notes)}>{notes ? '바뀐 점 닫기' : '바뀐 점 보기'}</button>
+            {st.state === 'available' && <button className="big" onClick={() => { setSt({ ...st, state: 'downloading', progress: { received: 0, total: st.latest.size } }); run(api.updateDownload()); }}>업데이트</button>}
+            {st.state === 'ready' && <button className="big" onClick={() => invoke ? invoke('update:install').then((r) => r?.message && toast(r.message), err) : toast('PC 프로그램에서만 설치할 수 있습니다')}>지금 설치 (자비스 다시 시작)</button>}
+            {st.state !== 'downloading' && <button className="big" onClick={() => setLater(v)}>나중에</button>}
+          </div>
+          {st.state === 'ready' && <p className="subtitle">내려받은 파일의 검증값(SHA256)을 확인했습니다. 설치 전에 데이터를 백업해 두었고, 새 버전이 정상으로 켜지지 않으면 자동으로 이전 버전으로 돌아갑니다.</p>}
+        </div>
+      )}
+      {st.state === 'error' && <div className="error" role="alert">{st.error}</div>}
+      {st.canRollback && <button className="small" onClick={() => invoke?.('update:rollback').then((r) => r?.message && toast(r.message), err)}>이전 버전으로 되돌리기</button>}
+      <p className="subtitle">자비스는 유료 코드 서명을 쓰지 않아 Windows가 처음 실행할 때 &quot;알 수 없는 게시자&quot; 경고를 보여 줄 수 있습니다. 릴리스 페이지의 .sha256 검증값과 파일이 같은지 확인한 뒤 &quot;추가 정보 → 실행&quot;을 누르세요.</p>
+    </div>
+  );
+}

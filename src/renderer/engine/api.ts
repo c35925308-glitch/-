@@ -52,6 +52,12 @@ export class JarvisApi {
   deleteDictionary(id: number) { return this.json(`/api/dictionary/${id}`, { method: 'DELETE' }); }
   history(limit = 100) { return this.json<any[]>(`/api/history?limit=${limit}`); }
   clearHistory(opts: { backups?: boolean; confirm?: boolean } = {}) { return this.json<{ ok: boolean; backups: { files: number; removed: number } | null }>('/api/history', { method: 'DELETE', body: JSON.stringify(opts) }); }
+  // ----- 업데이트 (PC 전용) -----
+  updateStatus() { return this.json<any>('/api/update/status'); }
+  updateSetting(enabled: boolean) { return this.json<any>('/api/update/setting', { method: 'POST', body: JSON.stringify({ enabled }) }); }
+  updateCheck() { return this.json<any>('/api/update/check', { method: 'POST', body: '{}' }); }
+  updateDownload() { return this.json<any>('/api/update/download', { method: 'POST', body: '{}' }); }
+  updateCancel() { return this.json<any>('/api/update/cancel', { method: 'POST', body: '{}' }); }
   // ----- 내 데이터 (PC 전용) -----
   dataSummary() { return this.json<any>('/api/data/summary'); }
   backupPreview(keep: number) { return this.json<{ files: string[] }>('/api/data/backups/preview?keep=' + keep); }

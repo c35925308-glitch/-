@@ -9,7 +9,7 @@ import { DEFAULT_SETTINGS, type AllSettings, type VoiceSettings } from '../share
 import { GUIDE_TEXT } from '../shared/a11y';
 import type { DictEntry } from '../shared/korean';
 import {
-  useToast, Modal, VoiceControls, ClearHistoryDialog, DataDialog, ThemeControls, DictionaryDialog, RecognitionTestDialog, EnrollDialog,
+  useToast, Modal, VoiceControls, ClearHistoryDialog, DataDialog, UpdateCard, ThemeControls, DictionaryDialog, RecognitionTestDialog, EnrollDialog,
   PronunciationTuneDialog, HistoryView, TextAsk, Slider, Toggle, Seg, ModelPanel, AssistantCard, MemoryCard, useA11yTheme,
 } from './ui/components';
 
@@ -228,6 +228,8 @@ function App() {
           </select>
         </div>
       </div>
+
+      <UpdateCard api={api} toast={toast.show} invoke={desk ? (ch) => desk.invoke(ch) : undefined} />
 
       <div className="card">
         <div className="row" style={{ justifyContent: 'space-between', marginTop: 0 }}>

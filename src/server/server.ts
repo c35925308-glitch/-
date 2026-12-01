@@ -24,6 +24,7 @@ import { spawn } from 'node:child_process';
 import { cpus, totalmem } from 'node:os';
 import { DEFAULT_SETTINGS, type SettingsSection } from '../shared/settings';
 import { DataManager, ConfirmRequired } from './data';
+import { Updater } from './updater';
 
 export const VERSION = '15.0.0';
 
@@ -46,6 +47,12 @@ export interface ServerOptions {
   log?: (...a: any[]) => void;
   /** 허용된 프로그램 실행 방법 (테스트에서 바꿔 끼움). 기본: Windows에서만 실행 */
   appLauncher?: (cmd: string, args: string[]) => void;
+  /** 업데이트 정보 주소 (테스트용 가짜 서버) */
+  updateApiBase?: string;
+  /** 하루 한 번 자동 업데이트 확인 예약 (기본: 켬, 단 사용자가 켠 경우에만 실제 확인) */
+  updateSchedule?: boolean;
+  /** 보관된 이전 EXE 경로 (되돌리기 가능 여부) */
+  previousExe?: () => string | null;
 }
 
 function defaultLauncher(cmd: string, args: string[]) {
@@ -75,6 +82,8 @@ export async function createJarvisServer(opts: ServerOptions) {
   const db = await JarvisDB.open(join(opts.dataDir, 'jarvis.db'), opts.wasmPath, opts.configDir, join(opts.dataDir, 'backup'));
   const data = new DataManager(db, opts.dataDir, opts.wasmPath);
   data.applyBackupKeep(); // 사용자가 정한 백업 보관 개수가 있을 때만 정리
+  const updater = new Updater({ db, dataDir: opts.dataDir, current: VERSION, apiBase: opts.updateApiBase, backup: (tag) => data.backupNow(tag), previousExe: opts.previousExe });
+  if (opts.updateSchedule !== false) updater.startSchedule();
   const bus = new EventEmitter();
   const desktopToken = randomBytes(24).toString('hex');
   const settings0 = db.getSettings();
@@ -359,6 +368,23 @@ export async function createJarvisServer(opts: ServerOptions) {
       broadcast({ type: 'history-cleared' });
       const scrubbed = b.backups === true ? await data.scrubBackups() : null;
       return send(res, 200, { ok: true, backups: scrubbed });
+    }
+
+    // ----- 업데이트 (PC에서만) -----
+    if (p.startsWith('/api/update/')) {
+      if (desktopOnly()) return;
+      try {
+        if (p === '/api/update/status' && method === 'GET') return send(res, 200, updater.status());
+        if (p === '/api/update/setting' && method === 'POST') {
+          const on = (await readJson(req)).enabled === true;
+          const st = updater.setEnabled(on);
+          return send(res, 200, on ? await updater.check() : st);
+        }
+        if (p === '/api/update/check' && method === 'POST') return send(res, 200, await updater.check(true));
+        if (p === '/api/update/download' && method === 'POST') return send(res, 200, await updater.download());
+        if (p === '/api/update/cancel' && method === 'POST') { updater.cancel(); return send(res, 200, updater.status()); }
+      } catch (e: any) { return send(res, 400, { error: e.message }); }
+      return send(res, 404, { error: '없는 API: ' + p });
     }
 
     // ----- 내 데이터 (PC에서만) -----
@@ -681,9 +707,10 @@ export async function createJarvisServer(opts: ServerOptions) {
   whisper.ensureRunning().then(() => log('음성 인식 엔진 준비됨'), (e) => log('음성 인식 엔진:', e.message));
 
   return {
-    db, data, bus, whisper, wakeEngine, wakeStats, tts, desktopToken, desktopUrl, desktopPort, mobileInfo, broadcast,
+    db, data, updater, bus, whisper, wakeEngine, wakeStats, tts, desktopToken, desktopUrl, desktopPort, mobileInfo, broadcast,
     async close() {
       clearInterval(scheduler);
+      updater.stop();
       whisper.dispose();
       wakeEngine.dispose();
       for (const ws of clients.keys()) ws.terminate();
