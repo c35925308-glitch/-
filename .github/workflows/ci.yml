@@ -113,6 +113,12 @@ jobs:
           $p = Start-Process -FilePath release\win-unpacked\ASTRA_JARVIS.exe -ArgumentList '--smoke-test' -PassThru
           if (-not $p.WaitForExit(120000)) { Stop-Process -Id $p.Id -Force; Write-Host '시간 초과' }
           node scripts/check-smoke.mjs smoke.txt
+      - name: 빌드 크기 기록
+        shell: pwsh
+        run: |
+          Get-ChildItem release -File | Where-Object { $_.Extension -in '.exe', '.zip' } | ForEach-Object { '{0}: {1:N1} MB' -f $_.Name, ($_.Length / 1MB) }
+          $u = (Get-ChildItem release\win-unpacked -Recurse -File | Measure-Object Length -Sum).Sum
+          'win-unpacked: {0:N1} MB' -f ($u / 1MB)
       - name: 빌드 결과 올리기 (7일 보관)
         uses: actions/upload-artifact@v4
         with:

@@ -19,5 +19,6 @@ const checks = [
 let fail = 0;
 for (const [name, ok] of checks) { console.log(`${ok ? '통과' : '실패'}  ${name}`); if (!ok) fail++; }
 if (!r) console.log('--- 출력 ---\n' + text.slice(-3000));
+if (r?.overlayDiag) console.log(`시작 시간: 위젯 준비 ${r.overlayDiag.readyMs}ms, 호출어 대기 ${r.overlayDiag.standbyMs}ms`);
 console.log(JSON.stringify({ result: r, wake: w }));
 process.exit(fail ? 1 : 0);

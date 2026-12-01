@@ -36,7 +36,8 @@ let mode: 'widget' | 'hologram' | 'fullscreen' | 'hidden' = 'widget';
 let engineState: any = { state: 'off', label: '시작 중', mic: false };
 let quitting = false;
 /** 시험 실행 진단: 오버레이가 어떤 경로로 표시되었는지 */
-const overlayDiag = { readyToShow: false, loads: 0, crashes: 0, shownBy: '' };
+/** 시작 진단: readyMs = 프로그램 시작부터 위젯이 보일 준비까지, standbyMs = 호출어 대기 상태가 될 때까지 (ms) */
+const overlayDiag = { readyToShow: false, loads: 0, crashes: 0, shownBy: '', readyMs: 0, standbyMs: 0 };
 
 const settings = (): AllSettings => srv.db.getSettings();
 const log = (...a: any[]) => console.log('[main]', ...a);
@@ -121,7 +122,7 @@ function createOverlay() {
   // 투명 창은 Windows에서 ready-to-show가 늦거나 오지 않는 경우가 있어, 먼저 오는 신호로 위젯을 표시한다
   let shown = false;
   const showOnce = (by: string) => { if (shown || !overlay || overlay.isDestroyed()) return; shown = true; overlayDiag.shownBy = by; setMode('widget'); };
-  overlay.once('ready-to-show', () => { overlayDiag.readyToShow = true; showOnce('ready-to-show'); });
+  overlay.once('ready-to-show', () => { overlayDiag.readyToShow = true; overlayDiag.readyMs = Math.round(performance.now()); showOnce('ready-to-show'); });
   overlay.webContents.on('did-finish-load', () => {
     overlayDiag.loads++;
     if (!shown) setTimeout(() => showOnce('did-finish-load'), 300);
@@ -219,7 +220,7 @@ function registerIpc() {
   const own = (e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) => isOwnUrl(e.senderFrame?.url ?? e.sender.getURL(), srv.desktopUrl);
   const on = (ch: string, fn: (e: Electron.IpcMainEvent, ...a: any[]) => void) => ipcMain.on(ch, (e, ...a) => { if (own(e)) fn(e, ...a); else log('거부된 IPC:', ch); });
   const handle = (ch: string, fn: (e: Electron.IpcMainInvokeEvent, ...a: any[]) => any) => ipcMain.handle(ch, (e, ...a) => { if (!own(e)) throw new Error('허용되지 않은 화면'); return fn(e, ...a); });
-  on('engine:state', (_e, st) => { engineState = { ...engineState, ...st }; panel?.webContents.send('engine:state', st); updateTray(); });
+  on('engine:state', (_e, st) => { engineState = { ...engineState, ...st }; if (st?.state === 'standby' && !overlayDiag.standbyMs) overlayDiag.standbyMs = Math.round(performance.now()); panel?.webContents.send('engine:state', st); updateTray(); });
   on('engine:mic', (_e, on) => { engineState.mic = on; panel?.webContents.send('engine:mic', on); updateTray(); });
   on('engine:error', (_e, m) => log('엔진 오류:', m));
   on('engine:server', () => {});
