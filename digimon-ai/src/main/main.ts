@@ -309,7 +309,7 @@ async function smokeTest() {
     check('gaugeDs', !!snap.ds && Math.abs(snap.ds.ratio - 0.75) < 0.05, snap.ds);
     check('ocrPotion', snap.potions === DEFAULT_TEST_VALUES.potions, snap.potions);
     check('ocrTarget', !!snap.target && snap.target.level === DEFAULT_TEST_VALUES.targetLevel, snap.target);
-    check('ocrItems', snap.items.some((i) => i.includes('칩셋')), snap.items);
+    check('ocrItems', snap.items.some((i) => i.includes('칩셋')), { items: snap.items, chatOcr: vision.lastChatText });
     check('ocrQuest', snap.questLines.length >= 1, snap.questLines);
     // 엔진 전체 루프 (가상 화면 기준) 2회 + 긴급 정지
     engine.start();
