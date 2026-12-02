@@ -76,7 +76,9 @@ describe.skipIf(!ready)('E2E: 호출어 화면', () => {
       // 3) 기록: 잘못 깸 → "이 말에는 깨지 않기", 거의 호출어 → "호출어로 인정"
       srv.db.logWake('false', '브라이대', 0.9);
       srv.db.logWake('near', '프라이팬 꺼내', 0.6);
-      await page.getByRole('button', { name: '닫기' }).click();
+      // 저장하면 등록 화면이 닫히고 호출어 화면으로 돌아옴 (화면이 바뀐 뒤에 닫기)
+      await en.waitFor({ state: 'detached' });
+      await page.getByRole('dialog', { name: '호출어' }).getByRole('button', { name: '닫기' }).click();
       await page.getByRole('button', { name: '📣 호출어' }).click();
       const dlg2 = page.getByRole('dialog', { name: '호출어' });
       await dlg2.getByText(/잘못 깸 · “브라이대”/).waitFor();
