@@ -269,7 +269,7 @@ function registerIpc() {
   const on = (ch: string, fn: (e: Electron.IpcMainEvent, ...a: any[]) => void) => ipcMain.on(ch, (e, ...a) => { if (own(e)) fn(e, ...a); else log('거부된 IPC:', ch); });
   const handle = (ch: string, fn: (e: Electron.IpcMainInvokeEvent, ...a: any[]) => any) => ipcMain.handle(ch, (e, ...a) => { if (!own(e)) throw new Error('허용되지 않은 화면'); return fn(e, ...a); });
   on('engine:state', (_e, st) => { engineState = { ...engineState, ...st }; if (st?.state === 'standby' && !overlayDiag.standbyMs) overlayDiag.standbyMs = Math.round(performance.now()); panel?.webContents.send('engine:state', st); updateTray(); });
-  on('engine:mic', (_e, on) => { engineState.mic = on; panel?.webContents.send('engine:mic', on); updateTray(); });
+  on('engine:mic', (_e, on) => { if (on && !engineState.mic) micOpens++; engineState.mic = on; panel?.webContents.send('engine:mic', on); updateTray(); });
   on('engine:error', (_e, m) => log('엔진 오류:', m));
   on('engine:server', () => {});
   const MODES = ['widget', 'hologram', 'fullscreen', 'hidden'];
@@ -414,6 +414,20 @@ async function main() {
         await new Promise((r) => setTimeout(r, 4000));
         smokeLog('SMOKE_WAKE ' + JSON.stringify({ mode, bounds: overlay?.getBounds(), engineState }));
       }
+      if (process.env.JARVIS_SMOKE_RESUME) {
+        // 절전·잠금 해제 흉내: 실제 powerMonitor 이벤트를 보내 마이크가 다시 열리는지 확인
+        engineCommand('standby');
+        await new Promise((r) => setTimeout(r, 1500));
+        const waitMic = async (n: number, ms: number) => { const end = Date.now() + ms; while (micOpens < n && Date.now() < end) await new Promise((r) => setTimeout(r, 100)); return micOpens >= n; };
+        const m0 = micOpens;
+        powerMonitor.emit('unlock-screen');
+        const unlock = await waitMic(m0 + 1, 10000);
+        const m1 = micOpens;
+        powerMonitor.emit('resume'); // 2초 뒤 다시 준비
+        const resume = await waitMic(m1 + 1, 15000);
+        await new Promise((r) => setTimeout(r, 500));
+        smokeLog('SMOKE_RESUME ' + JSON.stringify({ unlock, resume, resumeCount, micOpens, engineState }));
+      }
       if (process.env.JARVIS_SMOKE_SHOT) {
         const { writeFileSync } = await import('node:fs');
         if (overlay) writeFileSync(join(process.env.JARVIS_SMOKE_SHOT, 'overlay.png'), (await overlay.webContents.capturePage()).toPNG());
@@ -427,7 +441,11 @@ async function main() {
 
 app.on('second-instance', () => openPanel());
 // 절전에서 깨어나거나 화면 잠금을 풀면 마이크와 음성 인식 엔진을 다시 준비
-function onResume(why: string) { log('다시 준비:', why); engineCommand('resume'); }
+/** 절전 해제·화면 잠금 해제 → 화면(overlay)에 다시 준비 명령 (시험에서 powerMonitor 이벤트를 흉내 내 확인) */
+function onResume(why: string) { resumeCount++; log('다시 준비:', why); engineCommand('resume'); }
+let resumeCount = 0;
+/** 마이크가 꺼짐 → 켜짐으로 바뀐 횟수 (시험용) */
+let micOpens = 0;
 app.on('window-all-closed', () => { /* 트레이에서 계속 실행 */ });
 app.on('before-quit', () => { quitting = true; });
 app.on('will-quit', async (e) => {
