@@ -25,6 +25,7 @@ import { cpus, totalmem } from 'node:os';
 import { DEFAULT_SETTINGS, type SettingsSection } from '../shared/settings';
 import { DataManager, ConfirmRequired } from './data';
 import { Updater } from './updater';
+import { SETUP_STEPS } from '../shared/setup';
 import { CHECK_ITEMS, sanitizeResult, checkReport, reportFileName, firewallVerdict, type CheckResult, type CheckStatus } from '../shared/checklist';
 
 export const VERSION = '15.0.0';
@@ -54,6 +55,8 @@ export interface ServerOptions {
   updateSchedule?: boolean;
   /** AI 엔진 상태 확인 간격 (시험용) */
   aiWatchMs?: number;
+  /** 처음 실행이면 제어판에서 시작 마법사를 자동으로 열기 (Electron 앱만. 시험 서버는 끔) */
+  setupWizard?: boolean;
   /** 보관된 이전 EXE 경로 (되돌리기 가능 여부) */
   previousExe?: () => string | null;
 }
@@ -138,6 +141,8 @@ export async function createJarvisServer(opts: ServerOptions) {
   // ---------- WebSocket 실시간 동기화 ----------
   const clients = new Map<WebSocket, Principal>();
   const startedAt = Date.now();
+  // 이미 쓰던 사용자(대화 기록·등록 기기 있음)는 업데이트 뒤에 마법사를 자동으로 띄우지 않음 (제어판에서 열 수는 있음)
+  if (!db.getMeta('setupWizard') && (db.historyCount() > 0 || db.listDevices().length > 0)) db.setMeta('setupWizard', JSON.stringify({ steps: {}, current: SETUP_STEPS[0], laterAt: null, finishedAt: null, existing: true }));
   let aiDowns = 0;
   const notices: Array<{ at: number; level: string; message: string }> = [];
   function broadcast(msg: any, except?: WebSocket) {
@@ -190,6 +195,11 @@ export async function createJarvisServer(opts: ServerOptions) {
   }
 
   /** 오래 켜 두기 상태: 켜진 시간, 메모리, 엔진 재시작 횟수 (제어판 "상태" 화면) */
+  function setupState(): { steps: Record<string, 'done' | 'skipped'>; current: string; laterAt: number | null; finishedAt: number | null; existing?: boolean } {
+    const d = { steps: {}, current: SETUP_STEPS[0], laterAt: null, finishedAt: null };
+    try { const v = JSON.parse(db.getMeta('setupWizard') ?? 'null'); return v && typeof v === 'object' ? { ...d, ...v, steps: { ...(v.steps ?? {}) } } : d; } catch { return d; }
+  }
+
   function checkResults(): Record<string, CheckResult> {
     try { const v = JSON.parse(db.getMeta('checkResults') ?? '{}'); return v && typeof v === 'object' ? v : {}; } catch { return {}; }
   }
@@ -618,6 +628,25 @@ export async function createJarvisServer(opts: ServerOptions) {
       }
     }
     if (p === '/api/voices') return send(res, 200, await tts.listVoices());
+
+    // ----- 시작 마법사 (어디까지 했는지만 저장. 음성은 저장하지 않음) -----
+    if (p === '/api/setup' && method === 'GET') {
+      if (desktopOnly()) return;
+      const w = setupState();
+      return send(res, 200, { ...w, autoOpen: !!opts.setupWizard && !w.finishedAt && !w.existing && !(w.laterAt && w.laterAt >= startedAt) });
+    }
+    if (p === '/api/setup' && method === 'PUT') {
+      if (desktopOnly()) return;
+      const b = await readJson(req);
+      const w = setupState();
+      if (b.steps && typeof b.steps === 'object') for (const k of SETUP_STEPS) if (['done', 'skipped'].includes(b.steps[k])) w.steps[k] = b.steps[k];
+      if (SETUP_STEPS.includes(b.current)) w.current = b.current;
+      if (b.later === true) w.laterAt = Date.now();
+      if (b.finished === true) w.finishedAt = Date.now();
+      if (b.restart === true) { w.finishedAt = null; w.current = SETUP_STEPS[0]; }
+      db.setMeta('setupWizard', JSON.stringify(w));
+      return send(res, 200, w);
+    }
 
     // ----- 실기 점검 도우미 (결과는 PC 데이터 폴더에만) -----
     if (p === '/api/check' && method === 'GET') return send(res, 200, { items: CHECK_ITEMS, results: checkResults() });

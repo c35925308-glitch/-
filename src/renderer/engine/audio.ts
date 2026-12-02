@@ -32,12 +32,13 @@ export class AudioHub {
 
   async resume() { if (this.ctx.state !== 'running') await this.ctx.resume(); }
 
-  async startMic(o: { echoCancellation: boolean; noiseSuppression: boolean }) {
+  async startMic(o: { echoCancellation: boolean; noiseSuppression: boolean; deviceId?: string }) {
     if (this.stream) return;
     if (!navigator.mediaDevices?.getUserMedia) throw new Error('이 브라우저는 마이크를 지원하지 않습니다 (iPhone은 HTTPS 연결이 필요합니다)');
     await this.resume();
     this.stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: o.echoCancellation, noiseSuppression: o.noiseSuppression, autoGainControl: true, channelCount: 1 },
+      // 고른 마이크가 없어졌으면(뽑힘 등) 기본 마이크를 쓰도록 exact가 아닌 ideal로 요청
+      audio: { echoCancellation: o.echoCancellation, noiseSuppression: o.noiseSuppression, autoGainControl: true, channelCount: 1, ...(o.deviceId ? { deviceId: { ideal: o.deviceId } } : {}) },
     });
     if (!this.workletLoaded) {
       await this.ctx.audioWorklet.addModule(new URL('./capture-worklet.js', location.href).href);

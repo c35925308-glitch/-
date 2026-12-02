@@ -95,8 +95,17 @@ export class JarvisEngine {
   /** 상태 글: 대기 중에는 지금 호출어를 알려 줌 */
   stateLabel(s: JarvisState): string { return s === 'standby' ? `대기 중 · "${this.wakeWord}"${josa(this.wakeWord, '이라고', '라고').slice(this.wakeWord.length)} 불러주세요` : STATE_LABEL[s]; }
 
+  /** PC 화면(제어판·위젯)이면 true: 설정에서 고른 PC 마이크를 씀 (iPhone은 자기 기본 마이크) */
+  pcMic = false;
+
   applySettings(s: AllSettings) {
+    const prevMic = this.settings?.desktop?.micDeviceId;
     this.settings = s;
+    // 마이크를 바꾸면 켜져 있던 마이크를 새 장치로 다시 엶
+    if (this.pcMic && this.audio.micOn && prevMic !== undefined && prevMic !== s.desktop?.micDeviceId) {
+      this.audio.stopMic();
+      this.micOn().catch((e) => this.reportError(e));
+    }
     this.audio.setVolume(s.voice.volume);
     this.applyVad();
   }
@@ -124,7 +133,7 @@ export class JarvisEngine {
   // ---------------- 마이크 ----------------
   async micOn() {
     if (this.state === 'stopped') this.state = 'off';
-    await this.audio.startMic({ echoCancellation: this.settings.voice.echoCancellation, noiseSuppression: this.settings.voice.noiseSuppression });
+    await this.audio.startMic({ echoCancellation: this.settings.voice.echoCancellation, noiseSuppression: this.settings.voice.noiseSuppression, deviceId: this.pcMic ? this.settings.desktop?.micDeviceId || undefined : undefined });
     this.ep.reset();
     if (this.state === 'off') this.setState(this.wakeWordEnabled ? 'standby' : 'listening');
     this.emit('mic', true);

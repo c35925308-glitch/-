@@ -153,3 +153,17 @@ body.high-contrast .big-notice .down-reason { color: #ffd60a; }
 .check-list button { width: 100%; text-align: left; margin: 3px 0; }
 .check-st { display: inline-block; min-width: 86px; }
 .check-report { white-space: pre-wrap; max-height: 50vh; overflow: auto; font-size: 14px; padding: 10px; border-radius: 10px; background: rgba(0,0,0,.35); }
+
+/* ----- 시작 마법사 ----- */
+.setup-title { font-size: 28px; margin: 6px 0 8px; outline: none; }
+.setup-line { font-size: 22px; line-height: 1.5; margin: 0 0 14px; }
+.setup-status { font-size: 20px; min-height: 1.4em; }
+.setup-actions { margin-top: 16px; gap: 12px; }
+.setup-dots { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; padding: 0; margin: 4px 0 10px; font-size: 15px; }
+.setup-dots li { padding: 3px 10px; border-radius: 999px; border: 1px solid rgba(56,189,248,.3); opacity: .65; }
+.setup-dots li.now { opacity: 1; border-color: var(--c); font-weight: 700; }
+.setup-dots li.past { opacity: .9; }
+.setup-meter { height: 22px; border-radius: 11px; background: rgba(56,189,248,.12); border: 1px solid rgba(56,189,248,.35); overflow: hidden; margin: 10px 0; }
+.setup-meter > div { height: 100%; background: var(--c); transition: width .08s linear; }
+.setup-tries { font-size: 19px; line-height: 1.6; }
+.setup-summary { font-size: 21px; line-height: 1.7; list-style: none; padding: 0; }

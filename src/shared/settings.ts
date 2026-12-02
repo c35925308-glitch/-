@@ -56,6 +56,10 @@ export interface DesktopSettings {
   alwaysOnTop: boolean;
   clickThrough: boolean;
   hologramMode: 'center' | 'fullscreen';
+  /** PC에서 쓸 마이크 (브라우저 장치 ID, ''=Windows 기본 마이크). 장치가 없어지면 기본 마이크를 씀 */
+  micDeviceId: string;
+  /** 고른 마이크 이름 (화면 표시용) */
+  micLabel: string;
 }
 
 export interface MobileSettings {
@@ -148,6 +152,8 @@ export const DEFAULT_SETTINGS: AllSettings = {
     alwaysOnTop: true,
     clickThrough: true,
     hologramMode: 'center',
+    micDeviceId: '',
+    micLabel: '',
   },
   mobile: { enabled: true, httpsPort: 8443, certPort: 8080, vpnHost: '' },
   ai: {
@@ -201,6 +207,8 @@ export function mergeSection<K extends SettingsSection>(section: K, current: All
     merged.widgetSize = clamp(merged.widgetSize, 100, 400, def.widgetSize);
     merged.opacity = clamp(merged.opacity, 0.2, 1, def.opacity);
     if (!['center', 'fullscreen'].includes(merged.hologramMode)) merged.hologramMode = def.hologramMode;
+    merged.micDeviceId = typeof merged.micDeviceId === 'string' ? merged.micDeviceId.slice(0, 200) : '';
+    merged.micLabel = typeof merged.micLabel === 'string' ? merged.micLabel.replace(/[\u0000-\u001f]/g, '').slice(0, 120) : '';
   }
   if (section === 'mobile') {
     merged.httpsPort = Math.round(clamp(merged.httpsPort, 1024, 65535, def.httpsPort));

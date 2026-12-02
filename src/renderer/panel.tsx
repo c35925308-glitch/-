@@ -6,6 +6,7 @@ import { JarvisApi } from './engine/api';
 import { JarvisEngine } from './engine/conversation';
 import { mountLogo, LOGO_CSS } from './ui/logo-widget';
 import { CheckHelper, measureMicLevel } from './ui/check-helper';
+import { SetupWizard } from './ui/setup-wizard';
 import { DEFAULT_SETTINGS, type AllSettings, type VoiceSettings } from '../shared/settings';
 import { GUIDE_TEXT } from '../shared/a11y';
 import type { DictEntry } from '../shared/korean';
@@ -19,12 +20,12 @@ const css = document.createElement('style');
 css.textContent = LOGO_CSS;
 document.head.appendChild(css);
 
-type Dialog = null | 'wake' | 'dict' | 'test' | 'enroll' | 'tune' | 'qr' | 'reset' | 'devices' | 'clear' | 'data' | 'status' | 'check';
+type Dialog = null | 'wake' | 'dict' | 'test' | 'enroll' | 'tune' | 'qr' | 'reset' | 'devices' | 'clear' | 'data' | 'status' | 'check' | 'setup';
 
 function App() {
   const api = useMemo(() => new JarvisApi(), []);
   // 테스트/미리듣기 전용 엔진 (호출어 대기 없음)
-  const engine = useMemo(() => { const e = new JarvisEngine(api); e.wakeWordEnabled = false; e.conversationEnabled = false; return e; }, [api]);
+  const engine = useMemo(() => { const e = new JarvisEngine(api); e.wakeWordEnabled = false; e.conversationEnabled = false; e.pcMic = true; return e; }, [api]);
   const [s, setS] = useState<AllSettings>(DEFAULT_SETTINGS);
   const [dict, setDict] = useState<DictEntry[]>([]);
   const [history, setHistory] = useState<any[]>([]);
@@ -90,6 +91,14 @@ function App() {
     try { const n = await api.saveSettings({ [section]: patch } as any); setS(n); engine.applySettings(n); } catch (e: any) { toast.show(e.message); }
   };
   const cmd = (c: string, args?: any) => api.command(c, args).catch((e) => toast.show(e.message));
+  // 처음 실행이면 시작 마법사를 자동으로 엶 (PC 앱에서만 켜짐. "나중에"를 누르면 다음 실행까지 안 엶)
+  useEffect(() => { api.setup().then((w) => { if (w.autoOpen) setDialog((d) => d ?? 'setup'); }).catch(() => {}); }, [api]);
+  // 시작 마법사가 마이크를 쓰는 동안만 위젯 마이크를 잠시 끔
+  const setupPaused = React.useRef(false);
+  const pauseOverlay = (pause: boolean) => {
+    if (pause && !setupPaused.current && micOn) { setupPaused.current = true; cmd('mic-off'); }
+    if (!pause && setupPaused.current) { setupPaused.current = false; cmd('mic-on'); }
+  };
   const sys = async (channel: string, payload?: any, okMsg?: string) => {
     if (!desk) return toast.show('Windows 앱에서만 가능한 기능입니다');
     try { const r = await desk.invoke(channel, payload); if (r?.message) toast.show(r.message); else if (okMsg) toast.show(okMsg); return r; } catch (e: any) { toast.show(e.message); }
@@ -122,6 +131,7 @@ function App() {
             {st(health?.tts?.ok, health?.tts?.ok ? (health.tts.maleKorean ? '한국어 남성 음성' : '한국어 음성(중저음 변환)') : '음성 합성: 브라우저', health?.tts?.detail)}
             <button className="chip" onClick={() => setDialog('status')} aria-label="상태 자세히 보기">📊 상태</button>
             <button className="chip" onClick={() => setDialog('check')}>🩺 점검 도우미</button>
+            <button className="chip" onClick={() => setDialog('setup')}>🧭 시작 마법사</button>
             {st(onlineDevices.length > 0 ? true : undefined, onlineDevices.length ? `iPhone 연결: ${onlineDevices.join(', ')}` : `등록 iPhone ${devices.length}대`)}
           </div>
         </div>
@@ -246,6 +256,12 @@ function App() {
         <HistoryView items={history} />
       </div>
 
+      {dialog === 'setup' && (
+        <Modal title="시작 마법사" onClose={() => setDialog(null)}>
+          <SetupWizard api={api} engine={engine} settings={s} save={save} toast={toast.show} onClose={() => setDialog(null)} pauseOverlay={pauseOverlay}
+            openSettings={desk ? (w) => desk.invoke('desktop:open-settings', w).then((r: any) => r?.message && toast.show(r.message), (e: any) => toast.show(e.message)) : undefined} />
+        </Modal>
+      )}
       {dialog === 'check' && (
         <Modal title="점검 도우미" onClose={() => setDialog(null)}>
           <CheckHelper api={api} device="pc" toast={toast.show} measureMic={async () => {

@@ -69,6 +69,9 @@ export class JarvisApi {
   clearHistory(opts: { backups?: boolean; confirm?: boolean } = {}) { return this.json<{ ok: boolean; backups: { files: number; removed: number } | null }>('/api/history', { method: 'DELETE', body: JSON.stringify(opts) }); }
   /** 절전에서 돌아옴: 서버가 음성 인식 엔진을 확인·다시 켬 */
   resume() { return this.json<{ ok: boolean; stt: boolean }>('/api/resume', { method: 'POST', body: '{}' }); }
+  // ----- 시작 마법사 (PC 전용) -----
+  setup() { return this.json<{ steps: Record<string, 'done' | 'skipped'>; current: any; finishedAt: number | null; laterAt: number | null; autoOpen: boolean }>('/api/setup'); }
+  saveSetup(p: { steps?: Record<string, string>; current?: string; later?: boolean; finished?: boolean; restart?: boolean }) { return this.json('/api/setup', { method: 'PUT', body: JSON.stringify(p) }); }
   // ----- 실기 점검 도우미 -----
   check() { return this.json<{ items: CheckItem[]; results: Record<string, CheckResult> }>('/api/check'); }
   saveCheck(id: string, r: { status: CheckStatus; note: string; measured?: string }) { return this.json<Record<string, CheckResult>>(`/api/check/item/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(r) }); }
