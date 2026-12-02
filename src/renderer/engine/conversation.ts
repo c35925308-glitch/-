@@ -7,7 +7,7 @@ import { detectRepeatMisrecognition, isSelfEcho, parseYesNo, splitSentences } fr
 import { parseCommand, type ParsedCommand } from '../../shared/commands';
 import { GUIDE_TEXT, parseSettingCommand } from '../../shared/a11y';
 import { detectPersonalFact, findMemory, parseMemoryIntent, type MemoryIntent } from '../../shared/memory';
-import { ALLOWED_APPS, josa, answerTimeIntent, formatDurationKo, formatTimeKo, parseAssistantIntent, type AssistantIntent } from '../../shared/assistant';
+import { ALLOWED_APPS, josa, answerTimeIntent, answerCalc, formatDurationKo, formatTimeKo, parseAssistantIntent, type AssistantIntent } from '../../shared/assistant';
 import { DEFAULT_SETTINGS, sensitivityRatio, type AllSettings } from '../../shared/settings';
 
 export type JarvisState = 'off' | 'standby' | 'waking' | 'listening' | 'thinking' | 'speaking' | 'stopped';
@@ -29,6 +29,9 @@ const WAKE_PREFIX_SEC = 2.5;
 
 /** 자비스가 말하는 중이거나 말이 끝난 뒤 이 시간 안에 "시작된" 비슷한 말만 자비스 자신의 메아리로 본다 */
 const ECHO_WINDOW_MS = 1200;
+
+/** 답이 늦을 때 먼저 하는 짧은 말 */
+export const WAIT_PHRASE = '네, 잠시만요.';
 
 export class JarvisEngine {
   api: JarvisApi;
@@ -405,9 +408,13 @@ export class JarvisEngine {
     const ac = new AbortController();
     this.chatAbort = ac;
     let first = true;
+    // 첫 문장이 늦으면 "잠시만요"를 먼저 말한다 (설정: ai.waitPhraseMs, 0이면 끔)
+    const waitMs = this.settings.ai?.waitPhraseMs ?? 0;
+    const waitTimer = waitMs > 0 ? setTimeout(() => { if (first && gen === this.generation) { this.emit('wait-phrase', WAIT_PHRASE); this.enqueueSpeech(WAIT_PHRASE, gen); } }, waitMs) : null;
     try {
       const reply = await this.api.chat(text, (sentence) => {
         if (gen !== this.generation) return;
+        if (first && waitTimer) clearTimeout(waitTimer);
         this.emit('reply-sentence', sentence);
         // 첫 문장이 오자마자 말하기 시작 (빠른 응답)
         this.enqueueSpeech(sentence, gen);
@@ -428,6 +435,7 @@ export class JarvisEngine {
       this.setState('listening');
       this.startIdle();
     } finally {
+      if (waitTimer) clearTimeout(waitTimer);
       if (this.chatAbort === ac) this.chatAbort = null;
     }
   }
@@ -484,6 +492,7 @@ export class JarvisEngine {
     this.emit('assistant', i);
     const timeAnswer = answerTimeIntent(i);
     if (timeAnswer) return this.reply(timeAnswer);
+    if (i.kind === 'calc') return this.reply(answerCalc(i));
     switch (i.kind) {
       case 'timer': {
         await this.api.addReminder({ kind: 'timer', label: i.label, ms: i.ms });

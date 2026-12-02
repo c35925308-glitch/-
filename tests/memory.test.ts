@@ -17,6 +17,10 @@ describe('기억 명령', () => {
   it('관계없는 말', () => {
     expect(parseMemoryIntent('오늘 날씨 어때')).toBeNull();
     expect(parseMemoryIntent('기억해')).toBeNull();
+    // 기억하는지 묻는 말은 저장 명령이 아님 (AI가 기억을 보고 대답)
+    expect(parseMemoryIntent('내 이름 기억해?')).toBeNull();
+    expect(parseMemoryIntent('내 이름 기억해')).toBeNull();
+    expect(parseMemoryIntent('제 생일 기억해요?')).toBeNull();
   });
   it('발음 교정 명령과 구분', () => {
     expect(parseCommand('날시를 날씨로 기억해')?.intent).toBe('remember_pronunciation');

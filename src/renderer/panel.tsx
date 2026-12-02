@@ -227,6 +227,8 @@ function App() {
             {[...new Set([s.ai.model, ...(health?.ai?.models ?? [])])].map((m) => <option key={m} value={m}>{m}</option>)}
           </select>
         </div>
+        <Slider label="답변 길이 (최대 문장)" value={s.ai.maxSentences} min={1} max={6} step={1} format={(x) => x + '문장'} onChange={(x) => save('ai', { maxSentences: x })} />
+        <Toggle label="답이 늦으면 &quot;잠시만요&quot; 먼저 말하기" value={s.ai.waitPhraseMs > 0} onChange={(x) => save('ai', { waitPhraseMs: x ? 1500 : 0 })} hint="첫 문장이 1.5초보다 늦을 때만" />
       </div>
 
       <UpdateCard api={api} toast={toast.show} invoke={desk ? (ch) => desk.invoke(ch) : undefined} />
