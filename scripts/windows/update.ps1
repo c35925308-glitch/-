@@ -23,7 +23,7 @@ try {
   Download "$ReleaseBaseUrl/ASTRA_JARVIS_win_x64.zip" $zip
 } catch { Fail "내려받기 실패: $_"; Warn '인터넷 연결을 확인하거나, 저장소 페이지의 Releases에서 직접 받으세요.'; exit 1 }
 $expected = ((Get-Content $sha -Raw) -split '\s+')[0].Trim().ToUpper()
-$actual = (Get-FileHash $zip -Algorithm SHA256).Hash
+$actual = Get-Sha256 $zip
 if ($expected -ne $actual) { Fail "파일 검증 실패 (SHA256 불일치). 업데이트하지 않습니다."; exit 1 }
 Ok '파일 검증 통과 (SHA256)'
 $unz = Join-Path $tmp 'app'

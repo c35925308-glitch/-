@@ -87,7 +87,9 @@ export class WhisperEngine {
         proc.on('exit', (code, signal) => {
           if (this.proc !== proc) return;
           killedBy = signal;
-          this.lastError = `음성 인식 엔진 종료 (${signal ? '신호 ' + signal : 'code ' + code}, 남은 메모리 ${Math.round(freemem() / 1048576)}MB) ${errBuf.split('\n').slice(-3).join(' ')}`;
+          // SIGILL: 이 CPU가 지원하지 않는 명령이 든 엔진 (다른 PC용으로 최적화해 빌드한 경우 등) → 다시 시도해도 같음
+          const cpuHint = signal === 'SIGILL' ? ' 이 PC의 CPU가 지원하지 않는 음성 인식 엔진입니다. REPAIR_JARVIS.bat으로 공식 엔진을 다시 설치하세요.' : '';
+          this.lastError = `음성 인식 엔진 종료 (${signal ? '신호 ' + signal : 'code ' + code}, 남은 메모리 ${Math.round(freemem() / 1048576)}MB)${cpuHint} ${errBuf.split('\n').slice(-3).join(' ')}`;
           this.proc = null; this.runningModel = null;
         });
         const t0 = Date.now();
@@ -98,7 +100,7 @@ export class WhisperEngine {
           await new Promise((r) => setTimeout(r, 400));
         }
         if (!died) throw new Error('음성 인식 엔진 시작 시간 초과');
-        const external = !!killedBy && this.gen === gen && !this.disposed;
+        const external = !!killedBy && killedBy !== 'SIGILL' && this.gen === gen && !this.disposed;
         if (!external || attempt >= 1) throw new Error(this.lastError || '음성 인식 엔진이 중지되었습니다');
         this.startRetries++;
         await new Promise((r) => setTimeout(r, 1000));

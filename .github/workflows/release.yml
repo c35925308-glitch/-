@@ -46,6 +46,29 @@ jobs:
             $h = (Get-FileHash "release\$f" -Algorithm SHA256).Hash
             Set-Content -Path "release\$f.sha256" -Value "$h  $f" -Encoding ascii
           }
+      - name: 오프라인 설치 꾸러미 만들기 (whisper.cpp + 음성 인식 모델 포함)
+        shell: pwsh
+        run: |
+          $w = 'https://github.com/ggml-org/whisper.cpp/releases/download/v1.8.2/whisper-bin-x64.zip'
+          New-Item -ItemType Directory -Force -Path offline-src\models | Out-Null
+          curl.exe -L --fail --retry 3 -o offline-src\whisper-bin-x64.zip $w
+          # 설치 스크립트(common.ps1)에 적힌 공식 검증값과 같아야 함
+          $want = (Select-String -Path scripts\windows\common.ps1 -Pattern "WhisperZipSha\s*=\s*'([0-9A-F]+)'").Matches[0].Groups[1].Value
+          if ((Get-FileHash offline-src\whisper-bin-x64.zip -Algorithm SHA256).Hash -ne $want) { throw 'whisper.cpp 검증값 불일치' }
+          foreach ($m in 'ggml-small.bin', 'ggml-base.bin') { curl.exe -L --fail --retry 3 -o "offline-src\models\$m" "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$m" }
+          node scripts/make-offline-bundle.mjs --exe release\ASTRA_JARVIS.exe --whisper-zip offline-src\whisper-bin-x64.zip --models offline-src\models --out offline-bundle\ASTRA_JARVIS_offline
+          Push-Location offline-bundle
+          7z a -tzip -mx=1 ..\release\ASTRA_JARVIS_offline_win_x64.zip ASTRA_JARVIS_offline | Out-Null
+          Pop-Location
+          $size = (Get-Item release\ASTRA_JARVIS_offline_win_x64.zip).Length
+          '오프라인 꾸러미: {0:N0} MB' -f ($size / 1MB)
+          $h = (Get-FileHash release\ASTRA_JARVIS_offline_win_x64.zip -Algorithm SHA256).Hash
+          Set-Content -Path release\ASTRA_JARVIS_offline_win_x64.zip.sha256 -Value "$h  ASTRA_JARVIS_offline_win_x64.zip" -Encoding ascii
+          # GitHub Releases 한 파일 제한(2GB)을 넘으면 1.9GB씩 나눠 올림 (.zip.001, .zip.002 ...)
+          if ($size -gt 1.9GB) {
+            Move-Item release\ASTRA_JARVIS_offline_win_x64.zip offline-bundle\whole.zip
+            7z a -v1900m release\ASTRA_JARVIS_offline_win_x64.zip.7z offline-bundle\whole.zip | Out-Null
+          }
       - name: GitHub Release
         uses: softprops/action-gh-release@v2.0.8
         with:
@@ -55,6 +78,7 @@ jobs:
             ASTRA JARVIS AI Windows 실행 파일입니다.
             - `ASTRA_JARVIS.exe`: 단일 실행 파일
             - `ASTRA_JARVIS_win_x64.zip`: 설치용 (UPDATE_JARVIS.bat이 사용)
+            - `ASTRA_JARVIS_offline_win_x64.zip`: 인터넷 없이 설치하는 꾸러미 (음성 인식 엔진·모델 포함, 압축 풀고 INSTALL_WINDOWS.bat 실행, 안내: OFFLINE_README_KR.txt)
             - `*.sha256`: 파일 검증값
             처음 설치는 저장소를 받아 `INSTALL_WINDOWS.bat`을 실행하세요. 서명되지 않은 프로그램이라 SmartScreen 경고가 나오면 "추가 정보 → 실행"을 누르세요.
           files: |
@@ -62,3 +86,4 @@ jobs:
             release/ASTRA_JARVIS.exe.sha256
             release/ASTRA_JARVIS_win_x64.zip
             release/ASTRA_JARVIS_win_x64.zip.sha256
+            release/ASTRA_JARVIS_offline_win_x64.zip*
