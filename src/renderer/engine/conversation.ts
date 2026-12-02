@@ -129,6 +129,20 @@ export class JarvisEngine {
     if (this.state === 'off') this.setState(this.wakeWordEnabled ? 'standby' : 'listening');
     this.emit('mic', true);
   }
+  /**
+   * 절전·화면 잠금·화면 꺼짐에서 돌아왔을 때: 마이크를 다시 열고(장치가 바뀌거나 끊겼을 수 있음),
+   * 서버에 음성 인식 엔진이 살아 있는지 확인을 부탁한다. 마이크가 꺼져 있었으면 켜지 않는다.
+   */
+  async resumeAfterSleep() {
+    const wasOn = this.audio.micOn;
+    this.emit('resume', { wasOn });
+    if (wasOn) {
+      this.micOff();
+      await this.micOn();
+    }
+    await this.api.resume().catch(() => {});
+  }
+
   micOff() {
     this.audio.stopMic();
     this.ep.reset();

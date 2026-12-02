@@ -11,6 +11,8 @@ export interface SttStatus { ok: boolean; engine: 'whisper.cpp' | 'none'; detail
 
 export class WhisperEngine {
   private proc: ChildProcess | null = null;
+  /** 지금 켜진 whisper-server 프로세스 번호 (없으면 undefined) */
+  get pid() { return this.proc?.pid; }
   private starting: Promise<void> | null = null;
   lastError = '';
   /** 이 엔진이 직접 실행한 whisper-server의 모델 (외부에서 실행된 서버면 null) */
@@ -18,6 +20,11 @@ export class WhisperEngine {
   /** 모델별 실측 속도: 처리 시간 ÷ 음성 길이 (RTF) */
   stats = new Map<string, { count: number; totalRtf: number }>();
   download: { model: string; received: number; total: number; error: string; done: boolean } | null = null;
+  /** 잘 돌던 엔진이 갑자기 꺼진 횟수 (직접 끈 경우 제외) */
+  crashes = 0;
+  /** 잘 돌던 엔진이 갑자기 꺼졌을 때 알림 (서버가 다시 켜고 화면에 알림) */
+  onCrash: ((message: string) => void) | null = null;
+  private readyProc: ChildProcess | null = null;
   constructor(
     public opts: { url: string; toolsDir: string; modelsDir: string; model: string; autoStart: boolean; threads?: number },
   ) {}
@@ -85,17 +92,22 @@ export class WhisperEngine {
         proc.stderr?.on('data', (d) => { errBuf = (errBuf + d.toString()).slice(-2000); this.serverLog = errBuf; });
         // 이전 프로세스의 종료가 새로 시작한 프로세스를 지우지 않도록 자기 자신일 때만 정리
         proc.on('exit', (code, signal) => {
+          // 시작을 마치고 잘 돌던 엔진이 우리가 끄지 않았는데 꺼짐 (stop()은 readyProc을 비우므로 세지 않음).
+          // 꺼진 소식보다 먼저 새 엔진을 켰어도(절전 해제 등) 멈춘 횟수는 센다.
+          const crashed = this.readyProc === proc && !this.disposed;
+          if (crashed) { this.crashes++; this.readyProc = null; }
           if (this.proc !== proc) return;
           killedBy = signal;
           // SIGILL: 이 CPU가 지원하지 않는 명령이 든 엔진 (다른 PC용으로 최적화해 빌드한 경우 등) → 다시 시도해도 같음
           const cpuHint = signal === 'SIGILL' ? ' 이 PC의 CPU가 지원하지 않는 음성 인식 엔진입니다. REPAIR_JARVIS.bat으로 공식 엔진을 다시 설치하세요.' : '';
           this.lastError = `음성 인식 엔진 종료 (${signal ? '신호 ' + signal : 'code ' + code}, 남은 메모리 ${Math.round(freemem() / 1048576)}MB)${cpuHint} ${errBuf.split('\n').slice(-3).join(' ')}`;
           this.proc = null; this.runningModel = null;
+          if (crashed) this.onCrash?.(this.lastError);
         });
         const t0 = Date.now();
         let died = false;
         while (Date.now() - t0 < 60000) {
-          if (await this.ping()) { this.runningModel = this.opts.model; return; }
+          if (await this.ping()) { this.runningModel = this.opts.model; if (this.proc === proc) this.readyProc = proc; return; }
           if (this.proc !== proc) { died = true; break; }
           await new Promise((r) => setTimeout(r, 400));
         }
@@ -264,7 +276,7 @@ export class WhisperEngine {
   }
 
   /** 지금 엔진을 끈다 (다시 시작할 수 있음). 시작 준비 중이었다면 그 시작도 취소 */
-  stop() { this.gen++; this.proc?.kill(); this.proc = null; this.runningModel = null; }
+  stop() { this.gen++; this.readyProc = null; this.proc?.kill(); this.proc = null; this.runningModel = null; }
   /** 프로그램 종료: 끄고 다시 켜지지 않게 한다 */
   dispose() { this.disposed = true; this.stop(); }
   private gen = 0;

@@ -52,6 +52,8 @@ export class JarvisApi {
   deleteDictionary(id: number) { return this.json(`/api/dictionary/${id}`, { method: 'DELETE' }); }
   history(limit = 100) { return this.json<any[]>(`/api/history?limit=${limit}`); }
   clearHistory(opts: { backups?: boolean; confirm?: boolean } = {}) { return this.json<{ ok: boolean; backups: { files: number; removed: number } | null }>('/api/history', { method: 'DELETE', body: JSON.stringify(opts) }); }
+  /** 절전에서 돌아옴: 서버가 음성 인식 엔진을 확인·다시 켬 */
+  resume() { return this.json<{ ok: boolean; stt: boolean }>('/api/resume', { method: 'POST', body: '{}' }); }
   // ----- 호출어 기록 -----
   wakeLog() { return this.json<Array<{ id: number; kind: 'false' | 'near'; heard: string; score: number; ts: number }>>('/api/wake/log'); }
   clearWakeLog(id?: number) { return this.json(id ? `/api/wake/log/${id}` : '/api/wake/log', { method: 'DELETE' }); }
@@ -139,11 +141,13 @@ export class JarvisApi {
   }
 
   /** 실시간 동기화 WebSocket (끊기면 자동 재연결) */
-  connect(onMessage: (m: any) => void, onStatus: (connected: boolean) => void): { send: (m: any) => void; close: () => void } {
+  connect(onMessage: (m: any) => void, onStatus: (connected: boolean) => void): { send: (m: any) => void; close: () => void; reconnect: () => void } {
     let ws: WebSocket | null = null;
     let closed = false;
     let delay = 1000;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const open = () => {
+      clearTimeout(timer);
       if (closed) return;
       const url = this.base.replace(/^http/, 'ws') + '/ws?token=' + encodeURIComponent(this.token ?? '');
       ws = new WebSocket(url);
@@ -152,7 +156,7 @@ export class JarvisApi {
       ws.onclose = (e) => {
         onStatus(false);
         if (e.code === 4001) { onMessage({ type: 'revoked' }); return; }
-        if (!closed) setTimeout(open, delay);
+        if (!closed) timer = setTimeout(open, delay);
         delay = Math.min(delay * 1.7, 15000);
       };
       ws.onerror = () => ws?.close();
@@ -160,7 +164,9 @@ export class JarvisApi {
     open();
     return {
       send: (m) => { if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m)); },
-      close: () => { closed = true; ws?.close(); },
+      close: () => { closed = true; clearTimeout(timer); ws?.close(); },
+      // 잠금·절전에서 돌아왔을 때: 끊겨 있으면 기다리지 않고 바로 다시 연결
+      reconnect: () => { if (!closed && ws?.readyState !== WebSocket.OPEN && ws?.readyState !== WebSocket.CONNECTING) { delay = 1000; open(); } },
     };
   }
 }

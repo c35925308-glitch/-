@@ -1,5 +1,5 @@
 // ASTRA JARVIS AI - Electron 메인 프로세스
-import { app, BrowserWindow, Tray, Menu, ipcMain, screen, shell, dialog, globalShortcut, session, nativeImage, Notification, type Display } from 'electron';
+import { app, BrowserWindow, Tray, Menu, ipcMain, screen, shell, dialog, globalShortcut, session, nativeImage, Notification, powerMonitor, type Display } from 'electron';
 import { join } from 'node:path';
 import { existsSync, mkdirSync, copyFileSync, readdirSync } from 'node:fs';
 import { createJarvisServer, type JarvisServer } from '../server/server';
@@ -394,6 +394,8 @@ async function main() {
   }
   if (!START_HIDDEN) openPanel();
   afterUpdateCheck();
+  powerMonitor.on('resume', () => setTimeout(() => onResume('절전 해제'), 2000));
+  powerMonitor.on('unlock-screen', () => onResume('화면 잠금 해제'));
 
   if (SMOKE_TEST) {
     // 자동 실행 테스트: 창과 서버가 정상인지 확인 후 결과 출력
@@ -420,6 +422,8 @@ async function main() {
 }
 
 app.on('second-instance', () => openPanel());
+// 절전에서 깨어나거나 화면 잠금을 풀면 마이크와 음성 인식 엔진을 다시 준비
+function onResume(why: string) { log('다시 준비:', why); engineCommand('resume'); }
 app.on('window-all-closed', () => { /* 트레이에서 계속 실행 */ });
 app.on('before-quit', () => { quitting = true; });
 app.on('will-quit', async (e) => {

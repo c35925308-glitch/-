@@ -105,6 +105,7 @@ async function handleCommand(cmd: string, args: any = {}) {
       case 'mic-off': return engine.micOff();
       case 'mic-toggle': return engine.audio.micOn ? engine.micOff() : await engine.micOn();
       case 'emergency-stop': return engine.emergencyStop();
+      case 'resume': return await engine.resumeAfterSleep();
       case 'ask': return await engine.ask(String(args.text ?? ''));
       case 'speak': return await engine.speak(String(args.text ?? ''), args.preview);
     }
@@ -116,6 +117,7 @@ const ws = api.connect((m) => {
   if (m.type === 'profile' && settings) applySettings({ ...settings, _profile: m.profile } as any);
   if (m.type === 'command') handleCommand(m.cmd, m.args);
   if (m.type === 'emergency-stop') engine.emergencyStop();
+  if (m.type === 'notice') { if (m.level === 'warn') showError(m.message); else sub.textContent = m.message; }
   if (m.type === 'reminder') engine.announce(m.reminder, m.missed);
 }, (connected) => desk?.send('engine:server', connected));
 desk?.on('engine:command', ({ cmd, args }) => handleCommand(cmd, args));

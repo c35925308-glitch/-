@@ -111,3 +111,7 @@ a:focus-visible, [tabindex]:focus-visible { outline: 4px solid #fff; }
 /* 시간 입력은 안쪽 칸(시/분)에 포커스가 가므로 바깥 테두리를 따로 표시 */
 input[type=time]:focus, input[type=time]:focus-within { outline: 4px solid #fff; outline-offset: 2px; }
 body.high-contrast input[type=time]:focus, body.high-contrast input[type=time]:focus-within { outline: 5px solid #ffd60a; }
+.status-table { width: 100%; border-collapse: collapse; }
+.status-table th, .status-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid rgba(56,189,248,.2); vertical-align: top; }
+.status-table th { white-space: nowrap; opacity: .8; font-weight: 600; }
+button.chip { cursor: pointer; color: inherit; }
