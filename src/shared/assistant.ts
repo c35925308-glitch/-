@@ -80,7 +80,8 @@ export type AssistantIntent =
   | { kind: 'memo_clear' }
   | { kind: 'reminder_list' }
   | { kind: 'reminder_clear' }
-  | { kind: 'open_app'; app: string };
+  | { kind: 'open_app'; app: string }
+  | { kind: 'calc'; value: number; won: boolean };
 
 const REMIND_WORDS = /(알려\s*줘|알려\s*줄래|알려\s*주세요|알려\s*줘요|깨워\s*줘|깨워\s*주세요|깨워\s*줄래|알람\s*(맞춰|설정|해)\s*(줘|주세요)?|알림\s*(해|맞춰|설정)\s*(줘|주세요)?|말해\s*줘|불러\s*줘)/;
 
@@ -146,12 +147,17 @@ export function parseAssistantIntent(text: string, now: Date = new Date()): Assi
     return { kind: 'alarm', at: at.getTime(), label };
   }
 
+  // ----- 간단한 계산 (작은 AI 모델은 곱셈·퍼센트를 자주 틀려서 직접 계산: 12×8을 112라고 답함) -----
+  const calc = parseCalc(raw);
+  if (calc) return calc;
+
   // ----- 날짜/시간 (짧은 질문만: "지금 몇 시야", "내일 무슨 요일이야") -----
   if (c.length <= 12) {
     const dayOffset = /내일/.test(c) ? 1 : /모레/.test(c) ? 2 : /어제/.test(c) ? -1 : 0;
     if (/몇시|시간알려|지금시간|현재시간|시간이몇/.test(c)) return { kind: 'time' };
     if (/무슨요일|몇요일|요일이/.test(c)) return { kind: 'weekday', dayOffset };
-    if (/며칠|몇일|날짜|몇월/.test(c)) return { kind: 'date', dayOffset };
+    // "일주일은 며칠이야"는 날짜가 아니라 기간을 묻는 말
+    if (/며칠|몇일|날짜|몇월/.test(c) && !/일주일|한달|일년|1년|한해|이번달은|이달은/.test(c)) return { kind: 'date', dayOffset };
   }
   return null;
 }
@@ -163,6 +169,67 @@ function cleanLabel(s: string): string {
       .replace(/(오늘|내일|모레|오전|오후|아침|저녁|밤|새벽|낮|타이머|알람|알림|좀|에|후에|뒤에)(?=\s|$)/g, ' ')
       .replace(/(이?라고|을|를|하라고|하는\s*거)(?=\s|$)/g, ' '),
   ).replace(/^(에|을|를)\s*/, '').trim();
+}
+
+// ---------------- 계산 ----------------
+const SINO_DIGIT: Record<string, number> = { 영: 0, 공: 0, 일: 1, 이: 2, 삼: 3, 사: 4, 오: 5, 육: 6, 칠: 7, 팔: 8, 구: 9 };
+const SMALL_UNIT: Record<string, number> = { 십: 10, 백: 100, 천: 1000 };
+const BIG_UNIT: Record<string, number> = { 만: 10_000, 억: 100_000_000 };
+
+/** 한국어·아라비아 숫자 → 수: "96", "15,000", "1만 5천", "만 오천", "이만", "삼십칠", "오천", "일곱". 숫자가 아니면 null */
+export function parseKoNumber(text: string): number | null {
+  const t = text.replace(/[\s,]/g, '').replace(/원$/, '');
+  if (!t) return null;
+  if (/^\d+(\.\d+)?$/.test(t)) return Number(t);
+  const native = koNumber(t);
+  if (native !== null) return native;
+  if (!/^[\d영공일이삼사오육칠팔구십백천만억.]+$/.test(t)) return null;
+  let total = 0, section = 0, cur: number | null = null;
+  for (let i = 0; i < t.length; i++) {
+    const ch = t[i];
+    if (/\d/.test(ch)) { const m = t.slice(i).match(/^\d+(\.\d+)?/)!; cur = Number(m[0]); i += m[0].length - 1; continue; }
+    if (ch in SINO_DIGIT) { cur = SINO_DIGIT[ch]; continue; }
+    if (ch in SMALL_UNIT) { section += (cur ?? 1) * SMALL_UNIT[ch]; cur = null; continue; }
+    if (ch in BIG_UNIT) { total += (section + (cur ?? 0) || 1) * BIG_UNIT[ch]; section = 0; cur = null; continue; }
+    return null;
+  }
+  return total + section + (cur ?? 0);
+}
+
+const OPS: Array<[RegExp, (a: number, b: number) => number]> = [
+  [/곱하기|곱해|×|\*/, (a, b) => a * b],
+  [/나누기|나눠|나누면|÷|\//, (a, b) => a / b],
+  [/더하기|더해|더하면|플러스|\+/, (a, b) => a + b],
+  [/빼기|마이너스/, (a, b) => a - b],
+];
+
+/** "십이 곱하기 팔은 얼마야", "백에서 삼십칠을 빼면", "이만 원의 십 퍼센트는", "오천 원짜리 세 개 사면 얼마야" */
+export function parseCalc(raw: string): AssistantIntent | null {
+  const q = normalizeSpaces(raw.replace(/[?？!.]/g, ' '));
+  if (!/(얼마|몇|빼면|더하면|곱하면|나누면|이야|야$|는\?*$)/.test(q) && !/(곱하기|나누기|더하기|빼기|퍼센트|%)/.test(q)) return null;
+  const won = /원/.test(q);
+  // 조사는 숫자로 읽히지 않을 때만 뗀다 ("십이"의 "이"는 숫자)
+  const num = (s: string) => { const t = s.replace(/원/g, '').trim(); return parseKoNumber(t) ?? parseKoNumber(t.replace(/(은|는|을|를|이|가|에|의)$/, '')); };
+  const done = (value: number) => (Number.isFinite(value) ? ({ kind: 'calc', value: Math.round(value * 100) / 100, won } as AssistantIntent) : null);
+  let m = q.match(/^(.+?)\s*(?:원\s*)?짜리\s*(.+?)\s*개/);
+  if (m) { const a = num(m[1]), b = koNumber(m[2].replace(/\s/g, '')) ?? num(m[2]); if (a !== null && b !== null) return done(a * b); }
+  m = q.match(/^(.+?)\s*(?:원)?\s*의\s*(.+?)\s*(?:퍼센트|프로|%)/);
+  if (m) { const a = num(m[1]), b = num(m[2]); if (a !== null && b !== null) return done((a * b) / 100); }
+  m = q.match(/^(.+?)에서\s*(.+?)(?:을|를)?\s*빼/);
+  if (m) { const a = num(m[1]), b = num(m[2]); if (a !== null && b !== null) return done(a - b); }
+  for (const [re, fn] of OPS) {
+    const parts = q.split(re);
+    if (parts.length !== 2) continue;
+    const a = num(parts[0].trim());
+    const b = num(parts[1].trim().replace(/\s*(은|는|이|가|면)?\s*(얼마|몇).*$/, '').replace(/(은|는|이|가|면)$/, '').trim());
+    if (a !== null && b !== null) return done(fn(a, b));
+  }
+  return null;
+}
+
+export function answerCalc(i: Extract<AssistantIntent, { kind: 'calc' }>): string {
+  const n = i.value.toLocaleString('ko-KR', { maximumFractionDigits: 2 });
+  return `${n}${i.won ? '원' : ''}입니다.`;
 }
 
 // ---------------- 한국어 답변 ----------------

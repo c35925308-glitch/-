@@ -2,7 +2,7 @@
 import initSqlJs, { type Database } from 'sql.js';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, copyFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { DEFAULT_SETTINGS, mergeSection, type AllSettings, type SettingsSection, SETTINGS_FILES } from '../shared/settings';
+import { DEFAULT_SETTINGS, OLD_SYSTEM_PROMPTS, mergeSection, type AllSettings, type SettingsSection, SETTINGS_FILES } from '../shared/settings';
 import type { DictEntry } from '../shared/korean';
 
 export interface HistoryRow { id: number; role: 'user' | 'assistant'; text: string; ts: number; source: string }
@@ -137,7 +137,16 @@ export class JarvisDB {
   getSettings(): AllSettings {
     const out: any = {};
     for (const r of this.all<{ section: string; value: string }>('SELECT section, value FROM settings')) out[r.section] = JSON.parse(r.value);
-    return { ...DEFAULT_SETTINGS, ...out };
+    // 새로 생긴 설정 항목은 기본값으로 채운다 (예전에 저장된 설정에는 없음)
+    const all: any = {};
+    for (const k of Object.keys(DEFAULT_SETTINGS) as SettingsSection[]) all[k] = { ...(DEFAULT_SETTINGS as any)[k], ...(out[k] ?? {}) };
+    // 사용자가 고치지 않은 예전 기본 프롬프트는 새 기본값으로
+    // (AI 설정을 한 번도 바꾸지 않은 경우 예전 기본 온도 0.6도 새 기본값으로)
+    if (OLD_SYSTEM_PROMPTS.includes(all.ai.systemPrompt)) {
+      all.ai.systemPrompt = DEFAULT_SETTINGS.ai.systemPrompt;
+      if (all.ai.temperature === 0.6) all.ai.temperature = DEFAULT_SETTINGS.ai.temperature;
+    }
+    return all;
   }
   updateSection<K extends SettingsSection>(section: K, patch: Partial<AllSettings[K]>): AllSettings[K] {
     if (!(section in DEFAULT_SETTINGS)) throw new Error('알 수 없는 설정 구역: ' + section);

@@ -263,7 +263,8 @@ export function isSelfEcho(transcript: string, recentJarvisSpeech: string[], thr
 
 /** 답변 텍스트를 TTS용 문장 단위로 나눈다 */
 export function splitSentences(text: string): string[] {
-  return (text.match(/[^.!?。\n]+[.!?。]*|\n+/g) ?? [])
+  // 숫자 사이의 점(1.5, 0.033)은 문장 끝이 아님 (문장마다 음성을 만들 때 "1." / "5리터"로 나뉘던 문제)
+  return (text.match(/(?:[^.!?。\n]|\.(?=\d))+[.!?。]*|\n+/g) ?? [])
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
 }

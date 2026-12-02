@@ -516,10 +516,14 @@ export async function createJarvisServer(opts: ServerOptions) {
       const source = who.kind === 'device' ? `iphone:${who.name}` : 'desktop';
       const history = db.recentHistory(s.ai.historyTurns * 2);
       const memo = memoryPrompt(db.listMemories(), db.getMeta('historySummary'));
-      const messages: ChatMessage[] = [{ role: 'system', content: s.ai.systemPrompt + `\n현재 시각: ${new Date().toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' })}` + (memo ? '\n\n' + memo : '') }];
+      // 시스템 프롬프트에는 바뀌지 않는 내용만 둔다. 현재 시각처럼 매번 바뀌는 내용은 마지막 질문에 붙인다:
+      // 앞부분(시스템 프롬프트 + 대화 기록)이 지난번과 같으면 Ollama가 계산을 재사용해 첫 문장이 빨라진다
+      const messages: ChatMessage[] = [{ role: 'system', content: s.ai.systemPrompt + (memo ? '\n\n' + memo : '') }];
       for (const h of history) messages.push({ role: h.role, content: h.text });
+      const now = new Date().toLocaleString('ko-KR', { timeZone: 'Asia/Seoul', dateStyle: 'full', timeStyle: 'short' });
       let userContent = text;
       if (b.mode === 'easier') userContent = `${text}\n(방금 답변을 초등학생도 이해할 수 있게 더 쉽고 짧게 다시 설명해 주세요.)`;
+      messages.push({ role: 'system', content: `현재 시각: ${now}` });
       messages.push({ role: 'user', content: userContent });
       const userRow = db.addHistory('user', text, source);
       db.rememberPhrase(text);
