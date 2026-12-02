@@ -4,7 +4,7 @@ import { createWriteStream, existsSync, readdirSync, renameSync, statSync, unlin
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { WHISPER_MODELS } from '../shared/models';
-import { loadavg } from 'node:os';
+import { freemem, loadavg } from 'node:os';
 import { join } from 'node:path';
 
 export interface SttStatus { ok: boolean; engine: 'whisper.cpp' | 'none'; detail: string; model?: string }
@@ -72,22 +72,37 @@ export class WhisperEngine {
       const u = new URL(this.opts.url);
       const args = ['-m', model, '--host', '127.0.0.1', '--port', u.port || '8178', '-l', 'ko', '-nt', '-t', String(this.opts.threads ?? 4)];
       this.runningModel = this.opts.model;
-      // 준비하는 동안 stop()/dispose()가 불렸으면 프로세스를 만들지 않는다 (만들면 아무도 끄지 않아 남음)
-      if (this.disposed || this.gen !== gen) throw new Error('음성 인식 엔진이 중지되었습니다');
-      const proc = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
-      this.proc = proc;
-      let errBuf = '';
-      this.restarts++;
-      proc.stderr?.on('data', (d) => { errBuf = (errBuf + d.toString()).slice(-2000); this.serverLog = errBuf; });
-      // 이전 프로세스의 종료가 새로 시작한 프로세스를 지우지 않도록 자기 자신일 때만 정리
-      proc.on('exit', (code) => { if (this.proc === proc) { this.lastError = `음성 인식 엔진 종료 (code ${code}) ${errBuf.split('\n').slice(-3).join(' ')}`; this.proc = null; this.runningModel = null; } });
-      const t0 = Date.now();
-      while (Date.now() - t0 < 60000) {
-        if (await this.ping()) return;
-        if (this.proc !== proc) throw new Error(this.lastError || '음성 인식 엔진이 중지되었습니다');
-        await new Promise((r) => setTimeout(r, 400));
+      // 시작 중 외부에서 강제로 꺼진 경우(신호로 종료: 메모리 부족·보안 프로그램 등) 한 번 더 시도한다.
+      // 직접 끈 경우(stop/dispose)와 오류 코드로 끝난 경우(모델 손상, 포트 사용 중 등)는 다시 시도하지 않는다.
+      for (let attempt = 0; ; attempt++) {
+        // 준비하는 동안 stop()/dispose()가 불렸으면 프로세스를 만들지 않는다 (만들면 아무도 끄지 않아 남음)
+        if (this.disposed || this.gen !== gen) throw new Error('음성 인식 엔진이 중지되었습니다');
+        const proc = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+        this.proc = proc;
+        let errBuf = '';
+        let killedBy: string | null = null;
+        this.restarts++;
+        proc.stderr?.on('data', (d) => { errBuf = (errBuf + d.toString()).slice(-2000); this.serverLog = errBuf; });
+        // 이전 프로세스의 종료가 새로 시작한 프로세스를 지우지 않도록 자기 자신일 때만 정리
+        proc.on('exit', (code, signal) => {
+          if (this.proc !== proc) return;
+          killedBy = signal;
+          this.lastError = `음성 인식 엔진 종료 (${signal ? '신호 ' + signal : 'code ' + code}, 남은 메모리 ${Math.round(freemem() / 1048576)}MB) ${errBuf.split('\n').slice(-3).join(' ')}`;
+          this.proc = null; this.runningModel = null;
+        });
+        const t0 = Date.now();
+        let died = false;
+        while (Date.now() - t0 < 60000) {
+          if (await this.ping()) { this.runningModel = this.opts.model; return; }
+          if (this.proc !== proc) { died = true; break; }
+          await new Promise((r) => setTimeout(r, 400));
+        }
+        if (!died) throw new Error('음성 인식 엔진 시작 시간 초과');
+        const external = !!killedBy && this.gen === gen && !this.disposed;
+        if (!external || attempt >= 1) throw new Error(this.lastError || '음성 인식 엔진이 중지되었습니다');
+        this.startRetries++;
+        await new Promise((r) => setTimeout(r, 1000));
       }
-      throw new Error('음성 인식 엔진 시작 시간 초과');
     })().finally(() => { this.starting = null; });
     return this.starting;
   }
@@ -171,6 +186,8 @@ export class WhisperEngine {
   recent: Array<{ at: number; ms: number; audioSeconds: number; promptChars: number; timedOut: boolean; retried: boolean; text?: string; waitMs?: number; loadStart?: number; loadEnd?: number; restarts?: number }> = [];
   /** 엔진을 (다시) 시작한 횟수, whisper-server 출력 마지막 부분 (진단용) */
   restarts = 0;
+  /** 시작 중 외부에서 꺼져 다시 시도한 횟수 */
+  startRetries = 0;
   serverLog = '';
   private pendingMeta: { waitMs: number; loadStart: number } | null = null;
   private note(x: { ms: number; audioSeconds: number; promptChars: number; timedOut: boolean; retried: boolean; text?: string }) {
