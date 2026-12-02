@@ -87,6 +87,8 @@ function New-JarvisShortcuts([string]$target) {
     (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\ASTRA JARVIS AI.lnk')
   )
   foreach ($l in $links) {
+    # 시작 메뉴 폴더가 없는 계정도 있으므로 먼저 만든다
+    New-Item -ItemType Directory -Force -Path (Split-Path $l) | Out-Null
     $s = $ws.CreateShortcut($l)
     $s.TargetPath = $target
     $s.WorkingDirectory = Split-Path $target
