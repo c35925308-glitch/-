@@ -163,7 +163,7 @@ function Main({ token, onRevoked }: { token: string; onRevoked: () => void }) {
       <div style={{ position: 'relative', height: '46vh', minHeight: 300 }}>
         <canvas ref={canvas} style={{ width: '100%', height: '100%', display: 'block' }} aria-hidden="true" />
         <div style={{ position: 'absolute', top: 6, left: 0, right: 0, textAlign: 'center', letterSpacing: '.2em', color: 'var(--c)', fontWeight: 700 }}>
-          {STATE_LABEL[state]}
+          {engine.stateLabel(state)}
         </div>
       </div>
       <div style={{ minHeight: 64, textAlign: 'center', fontSize: 22, padding: '0 8px' }} aria-live="polite">{sub}</div>

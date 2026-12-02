@@ -1,7 +1,7 @@
 // PC 제어판과 iPhone 앱이 함께 쓰는 React 구성요소
 import React, { useEffect, useRef, useState } from 'react';
 import type { AllSettings, VoiceSettings, ThemeSettings } from '../../shared/settings';
-import { ENROLL_SENTENCES, proposeCorrections, type DictEntry } from '../../shared/korean';
+import { ENROLL_SENTENCES, proposeCorrections, bestWakeMatch, wakeWordWarnings, normalizeWakeWord, compact, type DictEntry } from '../../shared/korean';
 import type { JarvisApi } from '../engine/api';
 import type { JarvisEngine } from '../engine/conversation';
 
@@ -750,5 +750,131 @@ export function UpdateCard({ api, toast, invoke }: { api: JarvisApi; toast: (m: 
       {st.canRollback && <button className="small" onClick={() => invoke?.('update:rollback').then((r) => r?.message && toast(r.message), err)}>이전 버전으로 되돌리기</button>}
       <p className="subtitle">자비스는 유료 코드 서명을 쓰지 않아 Windows가 처음 실행할 때 &quot;알 수 없는 게시자&quot; 경고를 보여 줄 수 있습니다. 릴리스 페이지의 .sha256 검증값과 파일이 같은지 확인한 뒤 &quot;추가 정보 → 실행&quot;을 누르세요.</p>
     </div>
+  );
+}
+
+const ENROLL_TIMES = 5;
+
+/** 호출어: 바꾸기(경고), 내 목소리로 등록(5번 말하기), 잘못 깬 기록·거의 호출어 기록 보고 고치기 (PC 전용) */
+export function WakeWordDialog({ engine, api, settings, onClose, toast }: { engine: JarvisEngine; api: JarvisApi; settings: AllSettings; onClose: () => void; toast: (m: string) => void }) {
+  const current = settings.voice.wakeWords[0] ?? '자비스';
+  const [word, setWord] = useState(current);
+  const [keepJarvis, setKeepJarvis] = useState(settings.voice.wakeWords.includes('자비스') && current !== '자비스');
+  const [step, setStep] = useState<'main' | 'enroll'>('main');
+  const [tries, setTries] = useState<Array<{ heard: string; found: boolean; match: string; score: number }>>([]);
+  const [busy, setBusy] = useState(false);
+  const [accept, setAccept] = useState<Record<string, boolean>>({});
+  const [log, setLog] = useState<Awaited<ReturnType<JarvisApi['wakeLog']>>>([]);
+  const loadLog = () => api.wakeLog().then(setLog).catch(() => {});
+  useEffect(() => { loadLog(); }, []); // eslint-disable-line
+  const err = (e: any) => toast(e.message);
+  const clean = normalizeWakeWord(word);
+  const warnings = wakeWordWarnings(clean);
+  const saveWord = () => {
+    const words = keepJarvis && compact(clean) !== '자비스' ? [clean, '자비스'] : [clean];
+    return api.saveSettings({ voice: { wakeWords: words } }).then(() => toast(`이제 "${clean}"(으)로 부르세요`), err);
+  };
+  // 등록: 들린 말 중 호출어와 비슷하지만 다르게 들린 발음을 사전 후보로
+  const variants = [...new Map(tries.filter((t) => t.match && compact(t.match) !== compact(current) && t.score >= 0.45).map((t) => [t.match, t])).values()];
+  const record = async () => {
+    setBusy(true);
+    try {
+      const r = await engine.recordOnce({ pauseSeconds: 1.2, timeoutMs: 10000, mode: 'wake-test' }); // 실제 호출어 확인과 같은 방식, 기록에는 남기지 않음
+      const m = bestWakeMatch(r.result.raw || r.result.text, current);
+      setTries((x) => [...x, { heard: r.result.raw || r.result.text, found: r.result.wake.found, match: m.heard, score: m.score }]);
+    } catch (e: any) { toast(e.message); } finally { setBusy(false); }
+  };
+  const saveVariants = async () => {
+    const chosen = variants.filter((v) => accept[v.match] !== false);
+    for (const v of chosen) await api.addDictionary(v.match, current).catch(err);
+    toast(`발음 ${chosen.length}개를 "${current}"(으)로 알아듣도록 저장했습니다`);
+    setStep('main'); setTries([]);
+  };
+  const acceptNear = async (id: number, heard: string) => {
+    const m = bestWakeMatch(heard, current);
+    if (!m.heard) return;
+    await api.addDictionary(m.heard, current).then(() => toast(`"${m.heard}"도 호출어로 알아듣겠습니다`), err);
+    await api.clearWakeLog(id); loadLog();
+  };
+  const neverWake = async (id: number, heard: string) => {
+    const m = bestWakeMatch(heard, current);
+    const what = m.heard || heard;
+    await api.saveSettings({ voice: { wakeExclude: [...settings.voice.wakeExclude, what] } }).then(() => toast(`"${what}"에는 깨어나지 않겠습니다`), err);
+    // 같은 발음을 호출어로 알아듣게 저장해 둔 사전 항목이 있으면 함께 지움 (서로 반대되는 설정이 남지 않게)
+    const dict = await api.dictionary().catch(() => [] as DictEntry[]);
+    for (const d of dict) if (compact(d.heard) === compact(what) && settings.voice.wakeWords.some((w) => compact(w) === compact(d.intended)) && d.id) await api.deleteDictionary(d.id).catch(() => {});
+    await api.clearWakeLog(id); loadLog();
+  };
+  if (step === 'enroll') {
+    const done = tries.length >= ENROLL_TIMES;
+    return (
+      <Modal title={`호출어 등록 (${Math.min(tries.length + 1, ENROLL_TIMES)}/${ENROLL_TIMES})`} onClose={onClose}>
+        {!done ? (
+          <>
+            <p className="subtitle">평소에 부르듯이 한 번 말해 주세요.</p>
+            <div style={{ fontSize: 34, fontWeight: 800, color: 'var(--c)', margin: '16px 0' }}>{current}</div>
+            <button className="big" style={{ width: '100%' }} disabled={busy} onClick={record}>{busy ? '듣는 중…' : '🎤 말하기'}</button>
+          </>
+        ) : (
+          <>
+            <p><b>{ENROLL_TIMES}번 중 {tries.filter((t) => t.found).length}번</b> 바로 알아들었습니다.</p>
+            {variants.length > 0 ? (
+              <>
+                <p className="subtitle">이렇게도 들렸습니다. 이 발음도 호출어로 알아들을까요?</p>
+                {variants.map((v) => (
+                  <label key={v.match} style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+                    <input type="checkbox" checked={accept[v.match] !== false} onChange={(e) => setAccept((a) => ({ ...a, [v.match]: e.target.checked }))} style={{ width: 28, height: 28 }} /> “{v.match}” → “{current}”
+                  </label>
+                ))}
+                <button className="big" style={{ width: '100%', marginTop: 10 }} onClick={saveVariants}>저장</button>
+              </>
+            ) : <p className="subtitle">다르게 들린 발음이 없습니다. 지금 그대로 잘 알아듣습니다.</p>}
+            <button className="big" style={{ width: '100%', marginTop: 8 }} onClick={() => { setStep('main'); setTries([]); }}>닫기</button>
+          </>
+        )}
+        {tries.length > 0 && <div className="subtitle" style={{ marginTop: 10 }}>{tries.map((t, k) => <div key={k}>{k + 1}. “{t.heard || '(인식 안 됨)'}” {t.found ? '✓' : '✗'}</div>)}</div>}
+      </Modal>
+    );
+  }
+  return (
+    <Modal title="호출어" onClose={onClose}>
+      <div className="row">
+        <label htmlFor="wake-word">부르는 이름</label>
+        <input id="wake-word" aria-label="호출어" value={word} onChange={(e) => setWord(e.target.value)} style={{ flex: 1 }} />
+      </div>
+      {warnings.map((w) => <div key={w} className="notice" role="alert">⚠ {w}</div>)}
+      {compact(clean) !== '자비스' && (
+        <label style={{ display: 'flex', gap: 12, alignItems: 'center', margin: '8px 0' }}>
+          <input type="checkbox" checked={keepJarvis} onChange={(e) => setKeepJarvis(e.target.checked)} style={{ width: 28, height: 28 }} /> "자비스"라고 불러도 계속 깨어나기
+        </label>
+      )}
+      <button className="big" style={{ width: '100%' }} disabled={!clean} onClick={saveWord}>호출어 저장</button>
+
+      <h3>내 목소리로 호출어 등록</h3>
+      <p className="subtitle">"{current}"를 {ENROLL_TIMES}번 말하면, 다르게 들린 발음도 호출어로 알아듣도록 발음 사전에 저장합니다. 소리 파일은 녹음 저장에 동의한 경우에만 남습니다.</p>
+      <button className="big" style={{ width: '100%' }} onClick={() => { setTries([]); setStep('enroll'); }}>🎤 등록 시작</button>
+
+      <h3>호출어 기록</h3>
+      <p className="subtitle">잘못 깨어났을 때 "방금은 부른 게 아니야"라고 말하면 여기에 남습니다. 호출어와 비슷했지만 알아듣지 않은 말도 남습니다 (최근 200개, 대화 기록을 지우면 함께 지워짐).</p>
+      {log.length === 0 && <p className="subtitle">기록이 없습니다.</p>}
+      {log.slice(0, 30).map((l) => (
+        <div key={l.id} className="row" style={{ flexWrap: 'wrap' }}>
+          <span style={{ flex: 1, minWidth: 180 }}>{l.kind === 'false' ? '잘못 깸' : '거의 호출어'} · “{l.heard}” <small className="subtitle">{new Date(l.ts).toLocaleString('ko-KR')}</small></span>
+          {l.kind === 'near'
+            ? <button className="small" onClick={() => acceptNear(l.id, l.heard)}>호출어로 인정</button>
+            : <button className="small" onClick={() => neverWake(l.id, l.heard)}>이 말에는 깨지 않기</button>}
+          <button className="small" onClick={() => api.clearWakeLog(l.id).then(loadLog, err)}>지우기</button>
+        </div>
+      ))}
+      {log.length > 0 && <button className="small" onClick={() => api.clearWakeLog().then(loadLog, err)}>기록 모두 지우기</button>}
+      {settings.voice.wakeExclude.length > 0 && (
+        <>
+          <h3>깨어나지 않을 말</h3>
+          {settings.voice.wakeExclude.map((x) => (
+            <div key={x} className="row"><span style={{ flex: 1 }}>“{x}”</span><button className="small" onClick={() => api.saveSettings({ voice: { wakeExclude: settings.voice.wakeExclude.filter((y) => y !== x) } }).then(() => toast(`"${x}" 제외를 풀었습니다`), err)}>다시 인정</button></div>
+          ))}
+        </>
+      )}
+    </Modal>
   );
 }

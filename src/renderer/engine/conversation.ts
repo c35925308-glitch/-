@@ -86,9 +86,14 @@ export class JarvisEngine {
   private setState(s: JarvisState, text?: string) {
     if (this.state === s && !text) return;
     this.state = s;
-    this.emit('state', { state: s, label: STATE_LABEL[s], text });
+    this.emit('state', { state: s, label: this.stateLabel(s), text });
     this.applyVad();
   }
+
+  /** 지금 호출어 (첫 번째) */
+  get wakeWord(): string { return this.settings?.voice?.wakeWords?.[0] || '자비스'; }
+  /** 상태 글: 대기 중에는 지금 호출어를 알려 줌 */
+  stateLabel(s: JarvisState): string { return s === 'standby' ? `대기 중 · "${this.wakeWord}"${josa(this.wakeWord, '이라고', '라고').slice(this.wakeWord.length)} 불러주세요` : STATE_LABEL[s]; }
 
   applySettings(s: AllSettings) {
     this.settings = s;
@@ -449,7 +454,13 @@ export class JarvisEngine {
     switch (cmd.intent) {
       case 'emergency_stop': this.api.emergencyStop().catch(() => {}); return this.emergencyStop();
       case 'stop_speaking': this.interruptSpeech(); this.setState('listening'); this.startIdle(); return;
-      case 'standby': await this.speak('네, 대기하겠습니다. 필요하시면 자비스라고 불러주세요.'); return this.standby();
+      case 'false_wake': {
+        const r = await this.api.reportFalseWake().catch(() => ({ logged: false }));
+        this.emit('false-wake', r);
+        await this.speak(r.logged ? '알겠습니다. 잘못 들은 것으로 기록해 두었습니다. 제어판 호출어 설정에서 고칠 수 있습니다.' : '알겠습니다. 다시 대기하겠습니다.');
+        return this.standby();
+      }
+      case 'standby': await this.speak(`네, 대기하겠습니다. 필요하시면 ${this.wakeWord}${josa(this.wakeWord, '이라고', '라고').slice(this.wakeWord.length)} 불러주세요.`); return this.standby();
       case 'repeat': return say(this.lastReply || '아직 드린 말씀이 없습니다.');
       case 'explain_easier': return this.ask(this.lastUserText || text, 'easier');
       case 'hologram_show': case 'hologram_hide': case 'fullscreen': case 'small':
@@ -651,7 +662,7 @@ export class JarvisEngine {
 
   // ---------------- 녹음 테스트 / 목소리 등록 ----------------
   /** 한 문장 녹음 → 인식 결과 반환. 대화 처리는 잠시 멈춘다. */
-  async recordOnce(o: { timeoutMs?: number; pauseSeconds?: number } = {}): Promise<{ audio: Float32Array; result: Awaited<ReturnType<JarvisApi['stt']>>; noiseFloor: number; speechRms: number; seconds: number }> {
+  async recordOnce(o: { timeoutMs?: number; pauseSeconds?: number; mode?: 'test' | 'wake-test' } = {}): Promise<{ audio: Float32Array; result: Awaited<ReturnType<JarvisApi['stt']>>; noiseFloor: number; speechRms: number; seconds: number }> {
     if (!this.audio.micOn) await this.micOn();
     this.interruptSpeech();
     const prevOpts = { ...this.ep.opts };
@@ -669,7 +680,7 @@ export class JarvisEngine {
       });
       let s = 0, n = 0;
       for (let i = 0; i < audio.length; i++) { const a = Math.abs(audio[i]); if (a > noiseFloor * 2) { s += a * a; n++; } }
-      const result = await this.api.stt(this.toWav(audio), 'test');
+      const result = await this.api.stt(this.toWav(audio), o.mode ?? 'test');
       return { audio, result, noiseFloor, speechRms: Math.sqrt(s / Math.max(1, n)), seconds: audio.length / 16000 };
     } finally {
       this.recorder = null;

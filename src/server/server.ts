@@ -16,7 +16,7 @@ import { TtsEngine } from './tts';
 import { chatStream, ollamaStatus, type ChatMessage } from './ollama';
 import { ensureCertificates, lanAddresses } from './certs';
 import { decodeWav, encodeWav, normalizePeak, resample, rms } from '../shared/wav';
-import { detectWakeWord, isSentenceComplete, postProcessTranscript, suggestCorrections } from '../shared/korean';
+import { detectWakeWord, hasExcludedWake, isSentenceComplete, postProcessTranscript, suggestCorrections } from '../shared/korean';
 import { WHISPER_MODELS, recommendModel } from '../shared/models';
 import { ALLOWED_APPS } from '../shared/assistant';
 import { memoryPrompt } from '../shared/memory';
@@ -104,6 +104,10 @@ export async function createJarvisServer(opts: ServerOptions) {
   const WAKE_AGREE_SCORE = 0.6;
   const isShort = (t: string) => t.replace(/[\s.,!?~…]/g, '').length <= 6;
   const wakeStats = { light: 0, confirm: 0, main: 0 };
+  /** 마지막으로 깨어난 말 (2분 안에 "부른 게 아니야"라고 하면 잘못 깬 것으로 기록) */
+  let lastWake: { heard: string; score: number; ts: number } | null = null;
+  /** 이 점수 이상이었는데 호출어로 인정하지 않은 말은 "거의 호출어"로 기록 (호출어를 놓쳤는지 확인용) */
+  const WAKE_NEAR_LOG = 0.55;
   const tts = new TtsEngine(opts.ttsPlatform);
   const activeChats = new Set<AbortController>();
   let pairing: { code: string; expires: number; attempts: number } | null = null;
@@ -177,7 +181,7 @@ export async function createJarvisServer(opts: ServerOptions) {
    * 호출어는 힌트 없이도 자모 유사도와 발음 사전으로 찾는다. 호출어 확인(wake)에는 힌트를 쓰지 않는다.
    */
   function sttPrompt(mode: string): string {
-    if (mode === 'wake') return '';
+    if (mode === 'wake' || mode === 'wake-test') return '';
     const wake = new Set(db.getSettings().voice.wakeWords.map((w) => w.replace(/\s/g, '')));
     const dict = db.listDictionary().filter((d) => d.confirmed && !wake.has(d.intended.replace(/\s/g, '')));
     const words = [...dict.map((d) => d.intended), ...db.frequentPhrases(15)];
@@ -370,6 +374,20 @@ export async function createJarvisServer(opts: ServerOptions) {
       return send(res, 200, { ok: true, backups: scrubbed });
     }
 
+    // ----- 호출어 기록 -----
+    if (p === '/api/wake/log' && method === 'GET') return send(res, 200, db.listWakeLog());
+    if (p === '/api/wake/log' && method === 'DELETE') { db.deleteWakeLog(); return send(res, 200, { ok: true }); }
+    const wl = p.match(/^\/api\/wake\/log\/(\d+)$/);
+    if (wl && method === 'DELETE') { db.deleteWakeLog(Number(wl[1])); return send(res, 200, { ok: true }); }
+    if (p === '/api/wake/false' && method === 'POST') {
+      // 방금 깨어난 말을 "잘못 깬 것"으로 기록 (2분이 지났으면 기록할 것 없음)
+      if (!lastWake || Date.now() - lastWake.ts > 120000) return send(res, 200, { logged: false });
+      db.logWake('false', lastWake.heard, lastWake.score);
+      const heard = lastWake.heard;
+      lastWake = null;
+      return send(res, 200, { logged: true, heard });
+    }
+
     // ----- 업데이트 (PC에서만) -----
     if (p.startsWith('/api/update/')) {
       if (desktopOnly()) return;
@@ -455,17 +473,22 @@ export async function createJarvisServer(opts: ServerOptions) {
       const ac = new AbortController();
       res.on('close', () => { if (!res.writableEnded) ac.abort(); });
       const dict = db.listDictionary();
-      const variants = [...s.voice.wakeWords, ...dict.filter((d) => d.intended.replace(/\s/g, '') === '자비스').map((d) => d.heard)];
+      // 발음 사전에서 호출어로 확인된 변형 발음 (예: "차비스 → 자비스", "프라이 데이 → 프라이데이")
+      const wakeSet = new Set(s.voice.wakeWords.map((w) => w.replace(/\s/g, '')));
+      const variants = dict.filter((d) => wakeSet.has(d.intended.replace(/\s/g, ''))).map((d) => d.heard);
       const seconds = audio.samples.length / 16000;
       const recognize = async (engine: WhisperEngine) => {
         const r = await engine.transcribe(wav, sttPrompt(mode), seconds, ac.signal);
         const p = postProcessTranscript(r, { dictionary: dict, phrases: db.frequentPhrases(), correction: s.voice.pronunciationCorrection });
-        return { raw: r, ...p, wake: detectWakeWord(p.text, variants) };
+        const wake = detectWakeWord(p.text, variants, undefined, s.voice.wakeWords, s.voice.wakeExclude);
+        // "깨지 않을 말"은 발음 사전이 호출어로 고치기 전의 들린 그대로에서도 확인 (사전이 "브라이대"를 "프라이데이"로 고쳐도 깨지 않게)
+        if (wake.found && hasExcludedWake(r, s.voice.wakeExclude)) { wake.found = false; wake.rest = ''; }
+        return { raw: r, ...p, wake };
       };
       let result: Awaited<ReturnType<typeof recognize>>;
       let wakeStage: 'light' | 'confirm' | 'main' | undefined;
       try {
-        if (mode === 'wake' && useLightWake()) {
+        if ((mode === 'wake' || mode === 'wake-test') && useLightWake()) {
           // 1단계: 가벼운 base 모델로 확인 (small보다 약 3배 빠름)
           result = await recognize(wakeEngine);
           wakeStage = 'light';
@@ -478,13 +501,19 @@ export async function createJarvisServer(opts: ServerOptions) {
           }
         } else {
           result = await recognize(whisper);
-          if (mode === 'wake') wakeStage = 'main';
+          if (mode === 'wake' || mode === 'wake-test') wakeStage = 'main';
         }
       } catch (e: any) {
         if (ac.signal.aborted) { res.destroy(); return; }
         return send(res, 503, { error: e.message });
       }
       if (wakeStage) wakeStats[wakeStage]++;
+      if (mode === 'wake') {
+        // (호출어 등록 연습(wake-test)은 기록하지 않음)
+        // 깨어난 말은 잠시 기억 ("방금은 부른 게 아니야"에 씀), 거의 호출어였지만 인정하지 않은 말은 기록
+        if (result.wake.found) lastWake = { heard: result.text, score: result.wake.score, ts: Date.now() };
+        else if (result.wake.score >= WAKE_NEAR_LOG && result.text) db.logWake('near', result.text, result.wake.score);
+      }
       for (const c of result.corrections) if (c.kind !== 'phrase') db.bumpDictionary(c.from);
       if (result.text) db.logRecognition(result.raw, result.text);
       return send(res, 200, { mode, raw: result.raw, text: result.text, corrections: result.corrections, complete: isSentenceComplete(result.text), wake: result.wake, wakeStage, level, seconds });

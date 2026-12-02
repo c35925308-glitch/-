@@ -52,6 +52,10 @@ export class JarvisApi {
   deleteDictionary(id: number) { return this.json(`/api/dictionary/${id}`, { method: 'DELETE' }); }
   history(limit = 100) { return this.json<any[]>(`/api/history?limit=${limit}`); }
   clearHistory(opts: { backups?: boolean; confirm?: boolean } = {}) { return this.json<{ ok: boolean; backups: { files: number; removed: number } | null }>('/api/history', { method: 'DELETE', body: JSON.stringify(opts) }); }
+  // ----- 호출어 기록 -----
+  wakeLog() { return this.json<Array<{ id: number; kind: 'false' | 'near'; heard: string; score: number; ts: number }>>('/api/wake/log'); }
+  clearWakeLog(id?: number) { return this.json(id ? `/api/wake/log/${id}` : '/api/wake/log', { method: 'DELETE' }); }
+  reportFalseWake() { return this.json<{ logged: boolean; heard?: string }>('/api/wake/false', { method: 'POST', body: '{}' }); }
   // ----- 업데이트 (PC 전용) -----
   updateStatus() { return this.json<any>('/api/update/status'); }
   updateSetting(enabled: boolean) { return this.json<any>('/api/update/setting', { method: 'POST', body: JSON.stringify({ enabled }) }); }
@@ -97,7 +101,7 @@ export class JarvisApi {
   removeDevice(id: string) { return this.json(`/api/devices/${id}`, { method: 'DELETE' }); }
   voices() { return this.json<any[]>('/api/voices'); }
 
-  async stt(wav: Uint8Array, mode: 'wake' | 'utterance' | 'test'): Promise<{ raw: string; text: string; corrections: any[]; complete: boolean; wake: { found: boolean; rest: string; score: number }; level: number; seconds: number }> {
+  async stt(wav: Uint8Array, mode: 'wake' | 'utterance' | 'test' | 'wake-test'): Promise<{ raw: string; text: string; corrections: any[]; complete: boolean; wake: { found: boolean; rest: string; score: number }; level: number; seconds: number }> {
     const r = await this.req(`/api/stt?mode=${mode}`, { method: 'POST', body: wav as unknown as BodyInit, headers: { 'content-type': 'audio/wav' } });
     return r.json();
   }
