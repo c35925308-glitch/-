@@ -1,6 +1,10 @@
 ﻿# ASTRA JARVIS AI - Windows 공통 함수 (UTF-8 BOM으로 저장해야 한국어가 깨지지 않습니다)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+# PowerShell 7 창에서 실행해도 Windows PowerShell 5.1이 자기 모듈(Get-FileHash, Expand-Archive 등)을 쓰도록 모듈 경로를 기본값으로
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+  $env:PSModulePath = @((Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'WindowsPowerShell\Modules'), (Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules'), (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules')) -join ';'
+}
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 
 $Root       = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -26,6 +30,14 @@ function Warn([string]$m) { Write-Host "  [!] $m" -ForegroundColor Yellow }
 function Fail([string]$m) { Write-Host "  [X] $m" -ForegroundColor Red }
 function Ask([string]$q) { $a = Read-Host "$q (Y/N)"; return ($a -match '^\s*[Yyㅛ]') }
 function Title([string]$t) { Write-Host ''; Write-Host "==== $t ====" -ForegroundColor Cyan }
+
+# SHA256 (대문자 16진수). Get-FileHash 대신 .NET을 직접 사용:
+# PowerShell 7 창에서 실행하면 Windows PowerShell 5.1이 다른 버전 모듈을 읽어 Get-FileHash가 없을 수 있음 (CI에서 확인)
+function Get-Sha256([string]$path) {
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  $fs = [System.IO.File]::OpenRead($path)
+  try { return ([System.BitConverter]::ToString($sha.ComputeHash($fs))).Replace('-', '') } finally { $fs.Dispose(); $sha.Dispose() }
+}
 
 function Download([string]$url, [string]$out) {
   # 시험용: 인터넷을 쓰지 않아야 하는 설치에서 내려받기를 시도하면 바로 실패
@@ -109,7 +121,7 @@ function Get-OfflineFile([string]$name, [string]$dir = $OfflineDir) {
   if (-not $line) { throw "꾸러미 검증값 목록에 $name 이(가) 없습니다. 꾸러미를 다시 받으세요." }
   $want = ($line -split '\s+')[0].ToUpper()
   Say "  $name 검증 중..."
-  $got = (Get-FileHash $p -Algorithm SHA256).Hash
+  $got = Get-Sha256 $p
   if ($got -ne $want) { throw "꾸러미 파일이 손상되었습니다: $name (SHA256 불일치). 꾸러미를 다시 받으세요. 설치를 멈춥니다." }
   return $p
 }
@@ -134,7 +146,7 @@ function Install-Whisper {
     $zip = Join-Path $env:TEMP 'jarvis-whisper-bin-x64.zip'
     Download $WhisperZipUrl $zip
   }
-  $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
+  $hash = Get-Sha256 $zip
   if ($hash -ne $WhisperZipSha) { throw "whisper.cpp 파일 검증 실패 (SHA256 불일치: $hash)" }
   $dest = Join-Path $ToolsDir 'whisper'
   New-Item -ItemType Directory -Force -Path $dest | Out-Null
