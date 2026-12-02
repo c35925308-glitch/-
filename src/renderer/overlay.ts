@@ -154,5 +154,5 @@ w.addEventListener('contextmenu', (e) => { e.preventDefault(); desk?.send('tray:
       engine.speak(GUIDE_TEXT).finally(() => { if (engine.state === 'speaking') engine.standby(false); });
     }
   } catch (e: any) { showError('마이크를 켤 수 없습니다: ' + e.message); }
-  stateEl.textContent = STATE_LABEL[engine.state];
+  stateEl.textContent = engine.stateLabel(engine.state);
 })();

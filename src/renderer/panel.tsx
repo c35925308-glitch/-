@@ -9,7 +9,7 @@ import { DEFAULT_SETTINGS, type AllSettings, type VoiceSettings } from '../share
 import { GUIDE_TEXT } from '../shared/a11y';
 import type { DictEntry } from '../shared/korean';
 import {
-  useToast, Modal, VoiceControls, ClearHistoryDialog, DataDialog, UpdateCard, ThemeControls, DictionaryDialog, RecognitionTestDialog, EnrollDialog,
+  useToast, Modal, VoiceControls, ClearHistoryDialog, DataDialog, UpdateCard, WakeWordDialog, ThemeControls, DictionaryDialog, RecognitionTestDialog, EnrollDialog,
   PronunciationTuneDialog, HistoryView, TextAsk, Slider, Toggle, Seg, ModelPanel, AssistantCard, MemoryCard, useA11yTheme,
 } from './ui/components';
 
@@ -18,7 +18,7 @@ const css = document.createElement('style');
 css.textContent = LOGO_CSS;
 document.head.appendChild(css);
 
-type Dialog = null | 'dict' | 'test' | 'enroll' | 'tune' | 'qr' | 'reset' | 'devices' | 'clear' | 'data';
+type Dialog = null | 'wake' | 'dict' | 'test' | 'enroll' | 'tune' | 'qr' | 'reset' | 'devices' | 'clear' | 'data';
 
 function App() {
   const api = useMemo(() => new JarvisApi(), []);
@@ -162,6 +162,7 @@ function App() {
         <h2>내 목소리 맞춤</h2>
         <div className="grid">
           <button className="big" onClick={() => withOverlayMicPaused('enroll')}>🧑 내 목소리 등록</button>
+          <button className="big" onClick={() => withOverlayMicPaused('wake')}>📣 호출어</button>
           <button className="big" onClick={() => { setTuneWord(''); setDialog('tune'); }}>🗣 개인 발음 맞춤</button>
           <button className="big" onClick={() => withOverlayMicPaused('test')}>🧪 음성 인식 테스트</button>
           <button className="big" onClick={() => setDialog('dict')}>📖 발음 사전 ({dict.length})</button>
@@ -244,6 +245,7 @@ function App() {
       {dialog === 'dict' && <DictionaryDialog api={api} dictionary={dict} onClose={() => setDialog(null)} toast={toast.show} />}
       {dialog === 'test' && <RecognitionTestDialog engine={engine} onClose={closeDialog} onFix={(w) => { closeDialog(); setTuneWord(w); setDialog('tune'); }} />}
       {dialog === 'enroll' && <EnrollDialog engine={engine} api={api} onClose={closeDialog} toast={toast.show} />}
+      {dialog === 'wake' && <WakeWordDialog engine={engine} api={api} settings={s} onClose={closeDialog} toast={toast.show} />}
       {dialog === 'tune' && <PronunciationTuneDialog api={api} initial={tuneWord} onClose={() => setDialog(null)} toast={toast.show} />}
       {dialog === 'qr' && pair && (
         <Modal title="iPhone 연결" onClose={() => setDialog(null)}>

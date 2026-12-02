@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS reminders (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, label TEXT NOT NULL, due INTEGER NOT NULL, created INTEGER NOT NULL, fired INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL DEFAULT 'desktop');
 CREATE TABLE IF NOT EXISTS memories (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, importance INTEGER NOT NULL DEFAULT 1, created INTEGER NOT NULL, last_used INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS memos (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS wake_log (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, heard TEXT NOT NULL, score REAL NOT NULL DEFAULT 0, ts INTEGER NOT NULL);
 `;
 
 export class JarvisDB {
@@ -126,7 +127,7 @@ export class JarvisDB {
   wipeAll() {
     const keep = this.getMeta('backupKeep');
     this.transaction(() => {
-      for (const t of ['history', 'recognition_log', 'memories', 'memos', 'pron_dict', 'phrases', 'reminders', 'devices', 'voice_profile', 'meta']) this.db.run(`DELETE FROM ${t}`);
+      for (const t of ['history', 'recognition_log', 'wake_log', 'memories', 'memos', 'pron_dict', 'phrases', 'reminders', 'devices', 'voice_profile', 'meta']) this.db.run(`DELETE FROM ${t}`);
       if (keep) this.db.run('INSERT INTO meta(key, value) VALUES (?, ?)', ['backupKeep', keep]);
     });
     this.resetSettings([]);
@@ -213,11 +214,21 @@ export class JarvisDB {
     return this.all<HistoryRow>('SELECT id, role, text, ts, source FROM history ORDER BY id DESC LIMIT ?', [limit]).reverse();
   }
   /** 대화 기록을 지우면 들은 말 원문과 대화 요약도 함께 지운다 */
-  clearHistory() { this.run('DELETE FROM history'); this.run('DELETE FROM recognition_log'); this.run("DELETE FROM meta WHERE key = 'historySummary'"); }
+  clearHistory() { this.run('DELETE FROM history'); this.run('DELETE FROM recognition_log'); this.run('DELETE FROM wake_log'); this.run("DELETE FROM meta WHERE key = 'historySummary'"); }
   historyCount(): number { return this.get<{ n: number }>('SELECT COUNT(*) AS n FROM history')!.n; }
   /** 최근 keep개를 뺀 오래된 기록 */
   olderHistory(keep: number): HistoryRow[] { return this.all<HistoryRow>('SELECT id, role, text, ts, source FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY id DESC LIMIT ?) ORDER BY id', [keep]); }
   deleteHistoryUpTo(id: number) { this.run('DELETE FROM history WHERE id <= ?', [id]); }
+
+  // ---------- 호출어 기록 (잘못 깬 경우 / 거의 호출어였지만 인정하지 않은 경우) ----------
+  logWake(kind: 'false' | 'near', heard: string, score: number) {
+    this.run('INSERT INTO wake_log(kind, heard, score, ts) VALUES (?,?,?,?)', [kind, heard.slice(0, 100), score, Date.now()]);
+    this.run('DELETE FROM wake_log WHERE id <= (SELECT MAX(id) FROM wake_log) - 200');
+  }
+  listWakeLog(): Array<{ id: number; kind: 'false' | 'near'; heard: string; score: number; ts: number }> {
+    return this.all<any>('SELECT * FROM wake_log ORDER BY id DESC LIMIT 200');
+  }
+  deleteWakeLog(id?: number) { if (id) this.run('DELETE FROM wake_log WHERE id = ?', [id]); else this.run('DELETE FROM wake_log'); }
 
   // ---------- 기기 ----------
   addDevice(id: string, name: string, tokenHash: string) {

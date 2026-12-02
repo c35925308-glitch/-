@@ -1,3 +1,4 @@
+import { normalizeWakeWord } from './korean';
 // 모든 설정의 형식과 기본값. SQLite에 저장되며 *_SETTINGS.json 파일로도 내보낸다.
 
 export interface VoiceSettings {
@@ -23,6 +24,8 @@ export interface VoiceSettings {
   saveRecordingsConsent: boolean;
   greeting: string;
   wakeWords: string[];
+  /** 호출어로 인정하지 않을 발음 ("방금은 부른 게 아니야"로 등록) */
+  wakeExclude: string[];
   /** 마지막 답변 후 이 시간 동안 말이 없으면 대기 모드로 전환 */
   idleToStandbySeconds: number;
   /** whisper 모델 이름 */
@@ -129,6 +132,7 @@ export const DEFAULT_SETTINGS: AllSettings = {
     saveRecordingsConsent: false,
     greeting: '네, 자비스입니다. 무엇을 도와드릴까요?',
     wakeWords: ['자비스'],
+    wakeExclude: [],
     idleToStandbySeconds: 40,
     whisperModel: 'ggml-small.bin',
     wakeModel: 'auto',
@@ -180,7 +184,10 @@ export function mergeSection<K extends SettingsSection>(section: K, current: All
     if (!['auto', 'same'].includes(merged.wakeModel)) merged.wakeModel = def.wakeModel;
     // 모델 파일 이름만 허용 (폴더 경로로 다른 파일을 가리키지 못하게)
     if (typeof merged.whisperModel !== 'string' || !/^ggml-[\w.-]+\.bin$/.test(merged.whisperModel)) merged.whisperModel = (current as any).whisperModel && /^ggml-[\w.-]+\.bin$/.test((current as any).whisperModel) ? (current as any).whisperModel : def.whisperModel;
-    if (!Array.isArray(merged.wakeWords) || !merged.wakeWords.length) merged.wakeWords = def.wakeWords;
+    // 호출어: 정리한 뒤 비어 있지 않은 것 3개까지
+    const words = Array.isArray(merged.wakeWords) ? [...new Set(merged.wakeWords.map((w: unknown) => normalizeWakeWord(String(w ?? ''))).filter(Boolean))].slice(0, 3) : [];
+    merged.wakeWords = words.length ? words : def.wakeWords;
+    merged.wakeExclude = Array.isArray(merged.wakeExclude) ? [...new Set(merged.wakeExclude.map((w: unknown) => normalizeWakeWord(String(w ?? ''))).filter(Boolean))].slice(-50) : [];
     merged.language = 'ko-KR';
   }
   if (section === 'theme') {

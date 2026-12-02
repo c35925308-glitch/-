@@ -2,6 +2,7 @@
 import { compact, similarity } from './korean';
 
 export type CommandIntent =
+  | 'false_wake'
   | 'emergency_stop'
   | 'stop_speaking'
   | 'standby'
@@ -26,6 +27,8 @@ export interface ParsedCommand {
 }
 
 const RULES: Array<{ intent: CommandIntent; phrases: string[] }> = [
+  // 잘못 깨었을 때: 기록해 두고 다시 대기 (제어판 "호출어"에서 발음을 고칠 수 있음)
+  { intent: 'false_wake', phrases: ['방금은 부른 게 아니야', '부른 게 아니야', '부른 거 아니야', '안 불렀어', '너 부른 거 아니야', '호출 아니야', '잘못 불렀어'] },
   { intent: 'emergency_stop', phrases: ['긴급정지', '긴급 정지', '비상정지', '전부 멈춰', '모두 정지'] },
   { intent: 'stop_speaking', phrases: ['그만', '멈춰', '조용히', '그만해', '말 그만', '스톱', '정지'] },
   { intent: 'standby', phrases: ['대기모드', '대기 모드', '대화 종료', '대화 끝', '이제 됐어', '잘 자', '쉬어', '이만 끝', '수고했어'] },
