@@ -1,5 +1,7 @@
 # 실제 iPhone 점검표 (프롬프트 20)
 
+> 제어판 "🩺 점검 도우미"에서 이 항목들을 하나씩 따라 하고 결과를 표 파일로 저장할 수 있습니다.
+
 개발 환경에서는 **Chromium의 iPhone 15 에뮬레이션**으로만 확인했습니다 (`tests/e2e-iphone-convenience.test.ts`).
 Safari(WebKit)와 iOS 홈 화면 앱의 실제 동작은 다를 수 있으므로 실제 iPhone에서 아래 표를 채워 주세요.
 

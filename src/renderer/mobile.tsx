@@ -8,6 +8,7 @@ import { Hologram } from './ui/hologram';
 import { DEFAULT_SETTINGS, type AllSettings } from '../shared/settings';
 import type { DictEntry } from '../shared/korean';
 import { GUIDE_TEXT } from '../shared/a11y';
+import { CheckHelper, measureMicLevel } from './ui/check-helper';
 import { diagnoseDown, DOWN_TEXT, retryDelayMs, agoText, cleanAskParam, shortcutUrls, type DownReason } from '../shared/connection';
 import { useToast, Modal, VoiceControls, ThemeControls, DictionaryDialog, RecognitionTestDialog, EnrollDialog, PronunciationTuneDialog, HistoryView, TextAsk, AssistantCard, MemoryCard, useA11yTheme } from './ui/components';
 
@@ -70,7 +71,7 @@ function Main({ token, onRevoked }: { token: string; onRevoked: (why?: DownReaso
   const [state, setState] = useState<JarvisState>('off');
   const [sub, setSub] = useState('');
   const [started, setStarted] = useState(false);
-  const [dialog, setDialog] = useState<null | 'shortcut' | 'settings' | 'dict' | 'test' | 'enroll' | 'tune' | 'disconnect' | 'assistant' | 'memory'>(null);
+  const [dialog, setDialog] = useState<null | 'check' | 'shortcut' | 'settings' | 'dict' | 'test' | 'enroll' | 'tune' | 'disconnect' | 'assistant' | 'memory'>(null);
   const [voices, setVoices] = useState<any[]>([]);
   const [health, setHealth] = useState<any>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -258,6 +259,7 @@ function Main({ token, onRevoked }: { token: string; onRevoked: (why?: DownReaso
           <button className="big" onClick={() => setDialog('dict')}>📖 발음 사전</button>
           <button className="big" onClick={() => api.sync().then(() => toast.show('동기화 완료'), (e) => toast.show(e.message))}>🔄 설정 동기화</button>
           <button className="big" onClick={() => setDialog('shortcut')}>📲 단축어로 부르기</button>
+          <button className="big" onClick={() => setDialog('check')}>🩺 점검 도우미</button>
           <button className="big" onClick={() => setDialog('disconnect')}>🔌 연결 해제</button>
         </div>
       </div>
@@ -269,6 +271,11 @@ function Main({ token, onRevoked }: { token: string; onRevoked: (why?: DownReaso
           <ThemeControls t={s.theme} save={(p) => save('theme', p)} />
           <div className="row"><button className="small" onClick={() => engine.speak(GUIDE_TEXT)}>❓ 사용법 다시 듣기</button></div>
           <p className="subtitle">설정은 PC와 자동으로 동기화됩니다.</p>
+        </Modal>
+      )}
+      {dialog === 'check' && (
+        <Modal title="점검 도우미" onClose={() => setDialog(null)}>
+          <CheckHelper api={api} device="iphone" toast={toast.show} measureMic={async () => { if (!engine.audio.micOn) await engine.micOn(); return measureMicLevel(() => engine.getLevels().mic); }} />
         </Modal>
       )}
       {dialog === 'shortcut' && <Modal title="단축어로 부르기" onClose={() => setDialog(null)}><ShortcutGuide toast={toast.show} /></Modal>}

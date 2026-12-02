@@ -5,6 +5,7 @@ import './ui/styles.css';
 import { JarvisApi } from './engine/api';
 import { JarvisEngine } from './engine/conversation';
 import { mountLogo, LOGO_CSS } from './ui/logo-widget';
+import { CheckHelper, measureMicLevel } from './ui/check-helper';
 import { DEFAULT_SETTINGS, type AllSettings, type VoiceSettings } from '../shared/settings';
 import { GUIDE_TEXT } from '../shared/a11y';
 import type { DictEntry } from '../shared/korean';
@@ -18,7 +19,7 @@ const css = document.createElement('style');
 css.textContent = LOGO_CSS;
 document.head.appendChild(css);
 
-type Dialog = null | 'wake' | 'dict' | 'test' | 'enroll' | 'tune' | 'qr' | 'reset' | 'devices' | 'clear' | 'data' | 'status';
+type Dialog = null | 'wake' | 'dict' | 'test' | 'enroll' | 'tune' | 'qr' | 'reset' | 'devices' | 'clear' | 'data' | 'status' | 'check';
 
 function App() {
   const api = useMemo(() => new JarvisApi(), []);
@@ -120,6 +121,7 @@ function App() {
             {st(health?.stt?.ok, health?.stt?.ok ? '음성 인식 준비' : '음성 인식 없음', health?.stt?.detail)}
             {st(health?.tts?.ok, health?.tts?.ok ? (health.tts.maleKorean ? '한국어 남성 음성' : '한국어 음성(중저음 변환)') : '음성 합성: 브라우저', health?.tts?.detail)}
             <button className="chip" onClick={() => setDialog('status')} aria-label="상태 자세히 보기">📊 상태</button>
+            <button className="chip" onClick={() => setDialog('check')}>🩺 점검 도우미</button>
             {st(onlineDevices.length > 0 ? true : undefined, onlineDevices.length ? `iPhone 연결: ${onlineDevices.join(', ')}` : `등록 iPhone ${devices.length}대`)}
           </div>
         </div>
@@ -244,6 +246,17 @@ function App() {
         <HistoryView items={history} />
       </div>
 
+      {dialog === 'check' && (
+        <Modal title="점검 도우미" onClose={() => setDialog(null)}>
+          <CheckHelper api={api} device="pc" toast={toast.show} measureMic={async () => {
+            // 오른쪽 아래 자비스(호출어 대기)의 마이크는 3초 동안만 잠시 끄고 이 화면에서 잰 뒤 다시 켬
+            const resume = micOn;
+            if (resume) await cmd('mic-off');
+            try { await engine.micOn(); return await measureMicLevel(() => engine.getLevels().mic); }
+            finally { engine.micOff(); if (resume) cmd('mic-on'); }
+          }} />
+        </Modal>
+      )}
       {dialog === 'status' && <Modal title="상태" onClose={() => setDialog(null)}><StatusView api={api} /></Modal>}
       {dialog === 'dict' && <DictionaryDialog api={api} dictionary={dict} onClose={() => setDialog(null)} toast={toast.show} />}
       {dialog === 'test' && <RecognitionTestDialog engine={engine} onClose={closeDialog} onFix={(w) => { closeDialog(); setTuneWord(w); setDialog('tune'); }} />}
