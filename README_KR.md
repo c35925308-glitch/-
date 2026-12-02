@@ -26,6 +26,14 @@ Windows PC가 AI 서버가 되고, iPhone은 같은 자비스를 PWA 앱으로 �
 > Python과 VS Code는 필요 없습니다. 처음 실행할 때 Windows 방화벽 창이 뜨면 **개인 네트워크만** 허용하세요.
 > 서명되지 않은 프로그램이라 SmartScreen 경고가 나오면 "추가 정보 → 실행"을 누르세요.
 
+### 인터넷 없이 설치하기 (오프라인 설치 꾸러미)
+인터넷이 느리거나 없는 PC는 릴리스의 **`ASTRA_JARVIS_offline_win_x64.zip`** (약 670MB)을 USB로 옮겨 설치합니다.
+1. zip을 PC에 압축 풀고 **`INSTALL_WINDOWS.bat`** 을 실행합니다.
+2. 설치 프로그램이 디스크 공간(약 1.7GB)을 먼저 확인하고, 꾸러미 파일의 SHA256을 확인한 뒤 **인터넷에서 아무것도 내려받지 않고** 설치합니다. 파일이 하나라도 손상되었으면 설치를 멈춥니다.
+3. 대화 AI(Ollama, 수 GB)는 꾸러미에 없습니다. 꾸러미 안 `OFFLINE_README_KR.txt`의 "Ollama를 USB로 옮기기"를 참고하세요. Ollama 없이도 음성 인식·알람·메모·기억은 쓸 수 있습니다.
+
+꾸러미 직접 만들기: `node scripts/make-offline-bundle.mjs --exe <ASTRA_JARVIS.exe> --whisper-zip <whisper-bin-x64.zip> --models <모델 폴더> --out <폴더>` (릴리스 작업에서 자동으로 만듦)
+
 ## 2. 사용 방법
 
 ### 음성으로 쓰기 (버튼 없이)
