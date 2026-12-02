@@ -1,6 +1,7 @@
 // 서버 API 클라이언트 (토큰 인증, 자동 재연결 WebSocket)
 import type { AllSettings } from '../../shared/settings';
 import type { DictEntry } from '../../shared/korean';
+import { PROBE_TIMEOUT_MS, type ProbeResult } from '../../shared/connection';
 
 declare global {
   interface Window {
@@ -44,6 +45,19 @@ export class JarvisApi {
   async json<T = any>(path: string, init: RequestInit = {}): Promise<T> { return (await this.req(path, init)).json(); }
 
   health() { return this.json('/api/health'); }
+  /** 연결 확인: 걸린 시간과 시간 초과 여부까지 돌려줌 (끊긴 이유 추정용) */
+  async probe(): Promise<ProbeResult & { body?: any }> {
+    const t0 = performance.now();
+    const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+    try {
+      const r = await fetch(this.base + '/api/health', { cache: 'no-store', headers: this.token ? { 'x-jarvis-token': this.token } : {}, signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+      const elapsedMs = performance.now() - t0;
+      if (!r.ok) return { ok: false, status: r.status, elapsedMs, timedOut: false, online };
+      return { ok: true, status: r.status, elapsedMs, timedOut: false, online, body: await r.json().catch(() => null) };
+    } catch (e: any) {
+      return { ok: false, elapsedMs: performance.now() - t0, timedOut: e?.name === 'TimeoutError' || e?.name === 'AbortError', online };
+    }
+  }
   settings() { return this.json<AllSettings>('/api/settings'); }
   saveSettings(patch: Partial<{ [K in keyof AllSettings]: Partial<AllSettings[K]> }>) { return this.json<AllSettings>('/api/settings', { method: 'PUT', body: JSON.stringify(patch) }); }
   resetSettings() { return this.json<AllSettings>('/api/settings/reset', { method: 'POST' }); }

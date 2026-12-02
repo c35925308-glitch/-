@@ -400,6 +400,10 @@ async function main() {
   if (SMOKE_TEST) {
     // 자동 실행 테스트: 창과 서버가 정상인지 확인 후 결과 출력
     setTimeout(async () => {
+      // 느린 PC·CI에서는 위젯 준비가 늦을 수 있음: 정해진 시간만 기다리지 말고 호출어 대기(마이크 켜짐)까지 최대 60초 더 기다림
+      // (끝내 준비되지 않으면 그대로 결과를 남겨 실패로 보임)
+      const waitEnd = Date.now() + 60000;
+      while (!(engineState?.state === 'standby' && engineState?.mic) && Date.now() < waitEnd) await new Promise((r) => setTimeout(r, 250));
       const ok = !!overlay && !overlay.isDestroyed() && overlay.isVisible();
       const health = await fetch(srv.desktopUrl + '/api/health', { headers: { 'x-jarvis-token': srv.desktopToken } }).then((r) => r.json()).catch((e) => ({ error: String(e) }));
       const overlayState = await overlay?.webContents.executeJavaScript('document.body.className + "|" + document.getElementById("state").textContent').catch((e) => 'ERR ' + e);

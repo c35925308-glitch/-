@@ -115,3 +115,29 @@ body.high-contrast input[type=time]:focus, body.high-contrast input[type=time]:f
 .status-table th, .status-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid rgba(56,189,248,.2); vertical-align: top; }
 .status-table th { white-space: nowrap; opacity: .8; font-weight: 600; }
 button.chip { cursor: pointer; color: inherit; }
+
+/* ----- iPhone 화면 ----- */
+.mobile-main { padding-top: max(12px, env(safe-area-inset-top)); padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); padding-bottom: max(60px, env(safe-area-inset-bottom)); }
+.holo-pane { position: relative; height: 46vh; min-height: 300px; }
+.down-screen { position: fixed; inset: 0; z-index: 40; overflow: auto; max-width: none; background: var(--bg); padding-top: max(20px, env(safe-area-inset-top)); padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); }
+.big-notice { font-size: 22px; line-height: 1.5; }
+.big-notice h2 { color: #fecaca; font-size: 24px; margin: 4px 0 10px; }
+.big-notice .down-reason { font-size: 28px; font-weight: 800; margin: 8px 0 12px; color: #fff; }
+.big-notice li { margin: 8px 0; }
+.ask-card { border: 2px solid var(--c); }
+.shortcut-guide code.url { flex: 1; word-break: break-all; padding: 8px 10px; border-radius: 10px; background: rgba(56,189,248,.08); font-size: 15px; }
+.shortcut-guide ol { padding-left: 22px; line-height: 1.6; }
+body.high-contrast .big-notice .down-reason { color: #ffd60a; }
+/* 가로 화면(휴대폰): 홀로그램은 왼쪽에 고정, 버튼과 기록은 오른쪽에서 스크롤 */
+@media (orientation: landscape) and (max-height: 540px) {
+  .mobile-main { display: grid; grid-template-columns: minmax(240px, 40%) 1fr; column-gap: 16px; align-items: start; max-width: none; }
+  .mobile-main > * { grid-column: 2; min-width: 0; }
+  .mobile-main > .holo-pane { grid-column: 1; grid-row: 1 / span 30; position: sticky; top: max(8px, env(safe-area-inset-top)); height: calc(100vh - 24px); min-height: 0; }
+  .mobile-main .grid { grid-template-columns: repeat(2, 1fr); }
+  .big-notice .down-reason { font-size: 24px; }
+}
+/* 홀로그램 위 상태 글: 링 무늬와 겹쳐도 읽히게 배경을 깔고, 가로 화면에서는 한 줄로 작게 */
+.holo-label { position: absolute; top: 6px; left: 0; right: 0; margin: 0 auto; width: fit-content; max-width: 100%; text-align: center; letter-spacing: .2em; color: var(--c); font-weight: 700; padding: 2px 10px; border-radius: 10px; background: rgba(2,6,23,.72); z-index: 1; }
+@media (orientation: landscape) and (max-height: 540px) {
+  .holo-label { letter-spacing: .04em; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+}

@@ -1,17 +1,23 @@
 {
+  "id": "./",
   "name": "ASTRA JARVIS AI",
   "short_name": "자비스",
   "description": "한국어 개인 맞춤형 음성 AI 비서",
   "lang": "ko-KR",
+  "dir": "ltr",
   "start_url": "./?source=homescreen",
   "scope": "./",
   "display": "standalone",
-  "orientation": "portrait",
+  "orientation": "any",
   "background_color": "#020617",
   "theme_color": "#020617",
   "icons": [
     { "src": "icons/JARVIS_ICON_192.png", "sizes": "192x192", "type": "image/png" },
     { "src": "icons/JARVIS_ICON_512.png", "sizes": "512x512", "type": "image/png" },
-    { "src": "icons/JARVIS_ICON_512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+    { "src": "icons/JARVIS_ICON_512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "icons/JARVIS_APPLE_TOUCH_ICON.png", "sizes": "180x180", "type": "image/png" }
+  ],
+  "shortcuts": [
+    { "name": "자비스와 대화", "short_name": "대화", "url": "./?listen=1", "icons": [{ "src": "icons/JARVIS_ICON_192.png", "sizes": "192x192" }] }
   ]
 }
