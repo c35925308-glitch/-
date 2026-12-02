@@ -51,6 +51,8 @@ export interface ServerOptions {
   updateApiBase?: string;
   /** 하루 한 번 자동 업데이트 확인 예약 (기본: 켬, 단 사용자가 켠 경우에만 실제 확인) */
   updateSchedule?: boolean;
+  /** AI 엔진 상태 확인 간격 (시험용) */
+  aiWatchMs?: number;
   /** 보관된 이전 EXE 경로 (되돌리기 가능 여부) */
   previousExe?: () => string | null;
 }
@@ -109,6 +111,15 @@ export async function createJarvisServer(opts: ServerOptions) {
   /** 이 점수 이상이었는데 호출어로 인정하지 않은 말은 "거의 호출어"로 기록 (호출어를 놓쳤는지 확인용) */
   const WAKE_NEAR_LOG = 0.55;
   const tts = new TtsEngine(opts.ttsPlatform);
+  // 음성 인식 엔진이 갑자기 꺼지면 바로 다시 켜고 화면에 알림 (다음 요청까지 기다리지 않음)
+  const notice = (message: string, level: 'info' | 'warn' = 'warn') => { log('알림:', message); const n = { level, message, at: Date.now() }; notices.push(n); if (notices.length > 20) notices.shift(); broadcast({ type: 'notice', ...n }); };
+  for (const [eng, name] of [[whisper, '음성 인식 엔진'], [wakeEngine, '호출어 엔진']] as const) {
+    eng.onCrash = (why) => {
+      notice(`${name}이 멈춰서 다시 켜는 중입니다.`);
+      log(name + ' 멈춤:', why);
+      setTimeout(() => { eng.ensureRunning().then(() => notice(`${name}을 다시 켰습니다.`, 'info'), (e) => notice(`${name}을 다시 켜지 못했습니다: ${e.message}`)); }, 1000).unref?.();
+    };
+  }
   const activeChats = new Set<AbortController>();
   let pairing: { code: string; expires: number; attempts: number } | null = null;
 
@@ -125,6 +136,9 @@ export async function createJarvisServer(opts: ServerOptions) {
 
   // ---------- WebSocket 실시간 동기화 ----------
   const clients = new Map<WebSocket, Principal>();
+  const startedAt = Date.now();
+  let aiDowns = 0;
+  const notices: Array<{ at: number; level: string; message: string }> = [];
   function broadcast(msg: any, except?: WebSocket) {
     const data = JSON.stringify(msg);
     for (const [ws] of clients) if (ws !== except && ws.readyState === WebSocket.OPEN) ws.send(data);
@@ -171,7 +185,18 @@ export async function createJarvisServer(opts: ServerOptions) {
   async function healthReport() {
     const s = db.getSettings();
     const [ai, stt, ttsS] = await Promise.all([ollamaStatus(s.ai), whisper.status(), tts.status()]);
-    return { ok: true, version: VERSION, ai, stt, tts: ttsS, devices: db.listDevices().length, mobile: mobileInfo, time: Date.now() };
+    return { ok: true, version: VERSION, ai, stt, tts: ttsS, devices: db.listDevices().length, mobile: mobileInfo, time: Date.now(), runtime: runtimeReport() };
+  }
+
+  /** 오래 켜 두기 상태: 켜진 시간, 메모리, 엔진 재시작 횟수 (제어판 "상태" 화면) */
+  function runtimeReport() {
+    const mu = process.memoryUsage();
+    const eng = (e: WhisperEngine) => ({ restarts: e.restarts, crashes: e.crashes, timeouts: e.timeouts, running: !!e.pid });
+    return {
+      startedAt, uptimeSec: Math.round((Date.now() - startedAt) / 1000),
+      memoryMB: { heap: +(mu.heapUsed / 1048576).toFixed(1), rss: +(mu.rss / 1048576).toFixed(1) },
+      stt: eng(whisper), wake: eng(wakeEngine), aiDowns, ttsCache: tts.cacheSize, clients: clients.size, notices: notices.slice(-5),
+    };
   }
 
   /**
@@ -372,6 +397,14 @@ export async function createJarvisServer(opts: ServerOptions) {
       broadcast({ type: 'history-cleared' });
       const scrubbed = b.backups === true ? await data.scrubBackups() : null;
       return send(res, 200, { ok: true, backups: scrubbed });
+    }
+
+    // ----- 절전에서 돌아옴: 음성 인식 엔진이 살아 있는지 확인하고 아니면 다시 켬 -----
+    if (p === '/api/resume' && method === 'POST') {
+      let stt = true;
+      try { await whisper.ensureRunning(); } catch { stt = false; }
+      if (useLightWake()) wakeEngine.ensureRunning().catch(() => {});
+      return send(res, 200, { ok: true, stt });
     }
 
     // ----- 호출어 기록 -----
@@ -734,6 +767,19 @@ export async function createJarvisServer(opts: ServerOptions) {
       log('알림:', r.label);
     }
   };
+  // AI 엔진(Ollama) 상태 감시: 꺼지거나 다시 켜지면 알림 (상태가 바뀔 때만, 처음부터 없던 경우에는 알리지 않음)
+  let aiOk: boolean | null = null;
+  const watchAi = async () => {
+    const st = await ollamaStatus(db.getSettings().ai).catch(() => ({ ok: false }) as any);
+    if (aiOk === true && !st.ok) aiDowns++;
+    if (aiOk === true && !st.ok) notice('AI 엔진(Ollama)이 꺼졌습니다. 대화는 안 되지만 알람·메모·음성 인식은 계속 동작합니다. Ollama를 다시 켜 주세요.');
+    if (aiOk === false && st.ok) notice('AI 엔진(Ollama)이 다시 연결되었습니다.', 'info');
+    aiOk = st.ok;
+  };
+  const aiWatch = setInterval(() => { watchAi().catch(() => {}); }, opts.aiWatchMs ?? 60000);
+  aiWatch.unref?.();
+  watchAi().catch(() => {});
+
   const scheduler = setInterval(fireDue, 1000);
 
   // 음성 인식 엔진 미리 시작 (실패해도 앱은 계속)
@@ -743,6 +789,7 @@ export async function createJarvisServer(opts: ServerOptions) {
     db, data, updater, bus, whisper, wakeEngine, wakeStats, tts, desktopToken, desktopUrl, desktopPort, mobileInfo, broadcast,
     async close() {
       clearInterval(scheduler);
+      clearInterval(aiWatch);
       updater.stop();
       whisper.dispose();
       wakeEngine.dispose();

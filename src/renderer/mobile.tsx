@@ -103,6 +103,7 @@ function Main({ token, onRevoked }: { token: string; onRevoked: () => void }) {
       if (m.type === 'dictionary') setDict(m.dictionary);
       if (m.type === 'history') setHistory((h) => [...h.slice(-199), m.row]);
       if (m.type === 'history-cleared') setHistory([]);
+      if (m.type === 'notice') toast.show((m.level === 'warn' ? '⚠ ' : '✔ ') + m.message);
       if (m.type === 'emergency-stop') engine.emergencyStop();
     }, (c) => setServer(c ? 'ok' : 'down'));
     // 서버 상태 확인 (연결 불가를 정확하게 안내)
@@ -113,9 +114,13 @@ function Main({ token, onRevoked }: { token: string; onRevoked: () => void }) {
     const t = setInterval(check, 8000);
     api.voices().then(setVoices).catch(() => {});
     // 화면이 꺼지거나 다른 앱으로 가면 iOS 정책상 마이크를 끄고, 돌아오면 다시 켠다
+    let hiddenAt = 0;
     const vis = () => {
-      if (document.hidden) { const was = engine.audio.micOn; engine.standby(false); engine.micOff(); wantMic.current = was; }
-      else if (wantMic.current && started) engine.micOn().catch(() => {});
+      if (document.hidden) { hiddenAt = Date.now(); const was = engine.audio.micOn; engine.standby(false); engine.micOff(); wantMic.current = was; return; }
+      if (wantMic.current && started) engine.micOn().catch(() => {});
+      // 오래 꺼져 있었으면(잠금·절전) 연결과 서버 엔진도 다시 확인
+      if (hiddenAt && Date.now() - hiddenAt > 20000) { ws.reconnect(); api.resume().catch(() => {}); check(); }
+      hiddenAt = 0;
     };
     document.addEventListener('visibilitychange', vis);
     return () => { offs.forEach((f) => f()); ws.close(); clearInterval(t); document.removeEventListener('visibilitychange', vis); holo.current?.dispose(); };
