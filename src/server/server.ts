@@ -25,6 +25,7 @@ import { cpus, totalmem } from 'node:os';
 import { DEFAULT_SETTINGS, type SettingsSection } from '../shared/settings';
 import { DataManager, ConfirmRequired } from './data';
 import { Updater } from './updater';
+import { CHECK_ITEMS, sanitizeResult, checkReport, reportFileName, firewallVerdict, type CheckResult, type CheckStatus } from '../shared/checklist';
 
 export const VERSION = '15.0.0';
 
@@ -189,6 +190,57 @@ export async function createJarvisServer(opts: ServerOptions) {
   }
 
   /** 오래 켜 두기 상태: 켜진 시간, 메모리, 엔진 재시작 횟수 (제어판 "상태" 화면) */
+  function checkResults(): Record<string, CheckResult> {
+    try { const v = JSON.parse(db.getMeta('checkResults') ?? '{}'); return v && typeof v === 'object' ? v : {}; } catch { return {}; }
+  }
+
+  /** 점검 도우미 자동 측정: 측정값 글과 추천 결과 (마이크는 화면에서 잰다) */
+  async function autoCheck(kind: string): Promise<{ measured: string; suggest: CheckStatus }> {
+    const t0 = Date.now();
+    const ms = () => Date.now() - t0;
+    if (kind === 'stt') {
+      try {
+        await whisper.ensureRunning();
+        const t1 = Date.now();
+        await whisper.transcribe(encodeWav({ sampleRate: 16000, samples: new Float32Array(16000) }), '', 1);
+        const answer = Date.now() - t1;
+        return { measured: `${whisper.opts.model} · 준비 ${t1 - t0}ms · 1초 소리 인식 ${answer}ms`, suggest: answer < 5000 ? 'pass' : 'partial' };
+      } catch (e: any) { return { measured: '음성 인식 엔진 오류: ' + String(e.message).slice(0, 200), suggest: 'fail' }; }
+    }
+    if (kind === 'ai') {
+      const st = await ollamaStatus(db.getSettings().ai);
+      return { measured: st.ok ? `연결됨 · ${st.model} · ${ms()}ms` : '꺼짐 · ' + st.detail.slice(0, 200), suggest: st.ok ? 'pass' : 'fail' };
+    }
+    if (kind === 'voices') {
+      const vs = (await tts.listVoices()).filter((v) => /^ko/i.test(v.culture));
+      const male = vs.some((v) => /male/i.test(v.gender) && !/female/i.test(v.gender));
+      return { measured: vs.length ? `한국어 음성 ${vs.length}개 (${vs.map((v) => v.name).join(', ').slice(0, 200)}) · 남성 음성 ${male ? '있음' : '없음'}` : '한국어 음성 없음', suggest: vs.length ? 'pass' : 'fail' };
+    }
+    if (kind === 'iphone') {
+      const names = [...clients.values()].filter((c) => c.kind === 'device').map((c: any) => c.name);
+      return { measured: names.length ? '연결됨: ' + [...new Set(names)].join(', ') : `연결된 iPhone 없음 (등록 ${db.listDevices().length}대)`, suggest: names.length ? 'pass' : 'fail' };
+    }
+    if (kind === 'uptime') {
+      const r = runtimeReport();
+      const h = r.uptimeSec / 3600;
+      const crashes = r.stt.crashes + r.wake.crashes;
+      return { measured: `켜진 시간 ${h.toFixed(1)}시간 · 메모리 ${r.memoryMB.rss}MB · 갑자기 멈춤 ${crashes}번 · AI 꺼짐 ${r.aiDowns}번`, suggest: h >= 8 && r.memoryMB.rss < 300 && crashes <= 1 ? 'pass' : 'partial' };
+    }
+    if (kind === 'firewall') {
+      if (process.platform !== 'win32') return { measured: 'Windows가 아니라서 확인할 수 없습니다', suggest: 'skip' };
+      const ps = "$r = Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue | Where-Object { $_.Program -like '*ASTRA_JARVIS*' } | Get-NetFirewallRule -ErrorAction SilentlyContinue; @($r | ForEach-Object { [pscustomobject]@{ n = $_.DisplayName; p = \"$($_.Profile)\"; a = \"$($_.Action)\"; e = \"$($_.Enabled)\" } }) | ConvertTo-Json -Compress";
+      const out = await new Promise<string>((ok) => {
+        const pr = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true });
+        let o = ''; pr.stdout.on('data', (d) => (o += d));
+        const t = setTimeout(() => pr.kill(), 15000);
+        pr.on('close', () => { clearTimeout(t); ok(o.trim()); });
+        pr.on('error', () => { clearTimeout(t); ok(''); });
+      });
+      return firewallVerdict(out);
+    }
+    return { measured: '자동으로 잴 수 없는 항목입니다', suggest: 'skip' };
+  }
+
   function runtimeReport() {
     const mu = process.memoryUsage();
     const eng = (e: WhisperEngine) => ({ restarts: e.restarts, crashes: e.crashes, timeouts: e.timeouts, running: !!e.pid });
@@ -566,6 +618,50 @@ export async function createJarvisServer(opts: ServerOptions) {
       }
     }
     if (p === '/api/voices') return send(res, 200, await tts.listVoices());
+
+    // ----- 실기 점검 도우미 (결과는 PC 데이터 폴더에만) -----
+    if (p === '/api/check' && method === 'GET') return send(res, 200, { items: CHECK_ITEMS, results: checkResults() });
+    const chk = p.match(/^\/api\/check\/item\/([\w-]+)$/);
+    if (chk && method === 'PUT') {
+      const item = CHECK_ITEMS.find((i) => i.id === chk[1]);
+      if (!item) return send(res, 404, { error: '없는 점검 항목입니다' });
+      // iPhone은 iPhone 항목만 기록할 수 있음
+      if (who.kind === 'device' && item.device !== 'iphone') return send(res, 403, { error: 'PC에서 기록하는 항목입니다' });
+      const r = sanitizeResult(item.id, await readJson(req), who.kind === 'device' ? who.name : 'PC');
+      if (!r) return send(res, 400, { error: '결과를 알 수 없습니다' });
+      const all = { ...checkResults(), [item.id]: r };
+      db.setMeta('checkResults', JSON.stringify(all));
+      broadcast({ type: 'check', results: all });
+      return send(res, 200, all);
+    }
+    if (chk && method === 'DELETE') {
+      if (desktopOnly()) return;
+      const all = checkResults(); delete all[chk[1]];
+      db.setMeta('checkResults', JSON.stringify(all));
+      broadcast({ type: 'check', results: all });
+      return send(res, 200, all);
+    }
+    if (p === '/api/check' && method === 'DELETE') {
+      if (desktopOnly()) return;
+      if ((await readJson(req)).confirm !== true) return send(res, 400, { error: '확인이 필요합니다' });
+      db.setMeta('checkResults', '{}');
+      broadcast({ type: 'check', results: {} });
+      return send(res, 200, {});
+    }
+    const auto = p.match(/^\/api\/check\/auto\/(\w+)$/);
+    if (auto && method === 'POST') {
+      if (desktopOnly()) return;
+      return send(res, 200, await autoCheck(auto[1]));
+    }
+    if (p === '/api/check/report' && method === 'POST') {
+      if (desktopOnly()) return;
+      const now = new Date();
+      const content = checkReport(checkResults(), { version: VERSION, date: now, device: `${process.platform} · CPU ${cpus().length}개 · 메모리 ${Math.round(totalmem() / 1073741824)}GB` });
+      const file = join(opts.dataDir, reportFileName(now));
+      writeFileSync(file, content, 'utf8');
+      log('점검 결과 저장:', file);
+      return send(res, 200, { file, content });
+    }
 
     // ----- AI 대화 (스트리밍) -----
     if (p === '/api/chat' && method === 'POST') {

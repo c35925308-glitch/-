@@ -141,3 +141,15 @@ body.high-contrast .big-notice .down-reason { color: #ffd60a; }
 @media (orientation: landscape) and (max-height: 540px) {
   .holo-label { letter-spacing: .04em; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 }
+
+/* ----- 점검 도우미 ----- */
+.check-title { font-size: 26px; margin: 8px 0 10px; }
+.check-how { font-size: 20px; line-height: 1.6; padding-left: 24px; }
+.check-measured { font-size: 19px; padding: 10px 14px; border-radius: 12px; background: rgba(56,189,248,.1); border: 1px solid rgba(56,189,248,.4); margin: 8px 0; word-break: break-word; }
+.check-status { margin: 10px 0; }
+.check-status button.on { outline: 3px solid var(--c); }
+.check-nav { justify-content: space-between; }
+.check-list { list-style: none; padding: 0; max-height: 60vh; overflow: auto; }
+.check-list button { width: 100%; text-align: left; margin: 3px 0; }
+.check-st { display: inline-block; min-width: 86px; }
+.check-report { white-space: pre-wrap; max-height: 50vh; overflow: auto; font-size: 14px; padding: 10px; border-radius: 10px; background: rgba(0,0,0,.35); }

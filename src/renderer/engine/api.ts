@@ -2,6 +2,7 @@
 import type { AllSettings } from '../../shared/settings';
 import type { DictEntry } from '../../shared/korean';
 import { PROBE_TIMEOUT_MS, type ProbeResult } from '../../shared/connection';
+import type { CheckItem, CheckResult, CheckStatus } from '../../shared/checklist';
 
 declare global {
   interface Window {
@@ -68,6 +69,12 @@ export class JarvisApi {
   clearHistory(opts: { backups?: boolean; confirm?: boolean } = {}) { return this.json<{ ok: boolean; backups: { files: number; removed: number } | null }>('/api/history', { method: 'DELETE', body: JSON.stringify(opts) }); }
   /** 절전에서 돌아옴: 서버가 음성 인식 엔진을 확인·다시 켬 */
   resume() { return this.json<{ ok: boolean; stt: boolean }>('/api/resume', { method: 'POST', body: '{}' }); }
+  // ----- 실기 점검 도우미 -----
+  check() { return this.json<{ items: CheckItem[]; results: Record<string, CheckResult> }>('/api/check'); }
+  saveCheck(id: string, r: { status: CheckStatus; note: string; measured?: string }) { return this.json<Record<string, CheckResult>>(`/api/check/item/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(r) }); }
+  resetCheck() { return this.json('/api/check', { method: 'DELETE', body: JSON.stringify({ confirm: true }) }); }
+  autoCheck(kind: string) { return this.json<{ measured: string; suggest: CheckStatus }>(`/api/check/auto/${encodeURIComponent(kind)}`, { method: 'POST', body: '{}' }); }
+  checkReport() { return this.json<{ file: string; content: string }>('/api/check/report', { method: 'POST', body: '{}' }); }
   // ----- 호출어 기록 -----
   wakeLog() { return this.json<Array<{ id: number; kind: 'false' | 'near'; heard: string; score: number; ts: number }>>('/api/wake/log'); }
   clearWakeLog(id?: number) { return this.json(id ? `/api/wake/log/${id}` : '/api/wake/log', { method: 'DELETE' }); }
