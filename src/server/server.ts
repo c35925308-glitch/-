@@ -26,6 +26,7 @@ import { DEFAULT_SETTINGS, type SettingsSection } from '../shared/settings';
 import { DataManager, ConfirmRequired } from './data';
 import { Updater } from './updater';
 import { SETUP_STEPS } from '../shared/setup';
+import { lastOccurrence, nextOccurrence, normalizeRepeat } from '../shared/reminders';
 import { CHECK_ITEMS, sanitizeResult, checkReport, reportFileName, firewallVerdict, type CheckResult, type CheckStatus } from '../shared/checklist';
 
 export const VERSION = '15.0.0';
@@ -351,10 +352,39 @@ export async function createJarvisServer(opts: ServerOptions) {
       const b = await readJson(req);
       const kind = b.kind === 'alarm' ? 'alarm' : 'timer';
       const due = typeof b.ms === 'number' ? Date.now() + b.ms : Number(b.due);
-      if (!Number.isFinite(due) || due < Date.now() - 1000 || due > Date.now() + 366 * 86400000) return send(res, 400, { error: '알림 시간이 올바르지 않습니다' });
-      const r = db.addReminder(kind, String(b.label ?? ''), due, who.kind === 'device' ? `iphone:${who.name}` : 'desktop');
+      // 반복 알람: 시각(due)의 시·분과 규칙으로 다음 시각을 정함 (그래서 오늘 이미 지난 시각이어도 됨)
+      const repeat = kind === 'alarm' ? normalizeRepeat(b.repeat) : '';
+      if (!Number.isFinite(due) || (!repeat && due < Date.now() - 1000) || Math.abs(due - Date.now()) > 366 * 86400000) return send(res, 400, { error: '알림 시간이 올바르지 않습니다' });
+      const at = repeat ? nextOccurrence(repeat, new Date(due).getHours(), new Date(due).getMinutes(), Date.now()) : due;
+      const r = db.addReminder(kind, String(b.label ?? ''), at, who.kind === 'device' ? `iphone:${who.name}` : 'desktop', repeat);
       broadcast({ type: 'reminders', reminders: db.pendingReminders() });
       return send(res, 200, r);
+    }
+    // 반복 규칙·시각·이름 고치기 (화면에서)
+    const remEdit = p.match(/^\/api\/reminders\/(\d+)$/);
+    if (remEdit && method === 'PUT') {
+      const r = db.getReminder(Number(remEdit[1]));
+      if (!r || r.fired) return send(res, 404, { error: '없는 알림입니다' });
+      const b = await readJson(req);
+      const repeat = r.kind === 'alarm' && b.repeat !== undefined ? normalizeRepeat(b.repeat) : r.repeat;
+      let hour = new Date(r.due).getHours(), minute = new Date(r.due).getMinutes();
+      if (typeof b.time === 'string' && /^\d{1,2}:\d{2}$/.test(b.time)) { [hour, minute] = b.time.split(':').map(Number); if (hour > 23 || minute > 59) return send(res, 400, { error: '시각이 올바르지 않습니다' }); }
+      let due = r.due;
+      if (r.kind === 'alarm' && (b.repeat !== undefined || b.time !== undefined)) due = repeat ? nextOccurrence(repeat, hour, minute, Date.now()) : nextOccurrence('daily', hour, minute, Date.now());
+      db.updateReminder(r.id, { repeat, due, label: typeof b.label === 'string' ? b.label : undefined });
+      broadcast({ type: 'reminders', reminders: db.pendingReminders() });
+      return send(res, 200, db.getReminder(r.id));
+    }
+    // 다시 알림: 울린 알람을 n분 뒤에 한 번 더 (반복 알람의 다음 회차는 그대로)
+    const snz = p.match(/^\/api\/reminders\/(\d+)\/snooze$/);
+    if (snz && method === 'POST') {
+      const r = db.getReminder(Number(snz[1]));
+      if (!r) return send(res, 404, { error: '없는 알림입니다' });
+      const minutes = Math.round(Number((await readJson(req)).minutes ?? 5));
+      if (!(minutes >= 1 && minutes <= 60)) return send(res, 400, { error: '1~60분 사이로 정해 주세요' });
+      const n = db.addReminder('timer', r.label.replace(/ \(다시 알림\)$/, '') + ' (다시 알림)', Date.now() + minutes * 60000, who.kind === 'device' ? `iphone:${who.name}` : 'desktop');
+      broadcast({ type: 'reminders', reminders: db.pendingReminders() });
+      return send(res, 200, n);
     }
     if (p === '/api/reminders' && method === 'DELETE') { db.clearReminders(); broadcast({ type: 'reminders', reminders: [] }); return send(res, 200, { ok: true }); }
     const remm = p.match(/^\/api\/reminders\/(\d+)$/);
@@ -878,13 +908,23 @@ export async function createJarvisServer(opts: ServerOptions) {
 
   // ---------- 알람 스케줄러 (재시작해도 유지) ----------
   // 꺼져 있는 동안 지난 알림: 12시간 이내면 "놓친 알림"으로 바로 알리고, 그보다 오래되면 조용히 정리
-  for (const r of db.dueReminders(Date.now())) if (Date.now() - r.due > 12 * 3600000) db.markReminderFired(r.id);
+  // 반복 알람은 기록을 남기지 않고 다음 시각으로 옮김 (여러 번 놓쳐도 쌓이지 않음)
+  // 반복 알람은 "가장 최근에 놓친 회차"가 12시간 이내인지로 판단 (사흘 꺼져 있었어도 오늘 아침 것은 알림)
+  for (const r of db.dueReminders(Date.now())) {
+    const h = new Date(r.due).getHours(), m = new Date(r.due).getMinutes();
+    const latest = r.repeat ? lastOccurrence(r.repeat, h, m, Date.now()) ?? r.due : r.due;
+    if (Date.now() - latest <= 12 * 3600000) continue;
+    if (r.repeat) db.moveReminder(r.id, nextOccurrence(r.repeat, h, m, Date.now()));
+    else db.markReminderFired(r.id);
+  }
   const schedulerStart = Date.now();
   const fireDue = () => {
     // 시작 직후에는 화면(오버레이/iPhone)이 연결될 때까지 최대 20초 기다렸다가 알린다 (아무도 못 듣는 알림 방지)
     if (clients.size === 0 && Date.now() - schedulerStart < 20000) return;
     for (const r of db.dueReminders(Date.now())) {
-      db.markReminderFired(r.id);
+      // 반복 알람: 지금 이후의 다음 회차로 옮김 → 꺼져 있는 동안 여러 번 지났어도 한 번만 알림
+      if (r.repeat) db.moveReminder(r.id, nextOccurrence(r.repeat, new Date(r.due).getHours(), new Date(r.due).getMinutes(), Date.now()));
+      else db.markReminderFired(r.id);
       const missed = Date.now() - r.due > 60000;
       broadcast({ type: 'reminder', reminder: r, missed });
       broadcast({ type: 'reminders', reminders: db.pendingReminders() });

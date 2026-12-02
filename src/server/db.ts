@@ -6,7 +6,7 @@ import { DEFAULT_SETTINGS, OLD_SYSTEM_PROMPTS, mergeSection, type AllSettings, t
 import type { DictEntry } from '../shared/korean';
 
 export interface HistoryRow { id: number; role: 'user' | 'assistant'; text: string; ts: number; source: string }
-export interface ReminderRow { id: number; kind: 'timer' | 'alarm'; label: string; due: number; created: number; fired: number; source: string }
+export interface ReminderRow { id: number; kind: 'timer' | 'alarm'; label: string; due: number; created: number; fired: number; source: string; repeat: string }
 export interface MemoRow { id: number; text: string; created: number }
 export interface DeviceRow { id: string; name: string; created: number; lastSeen: number }
 
@@ -48,9 +48,16 @@ export class JarvisDB {
       j.db = new SQL.Database();
     }
     j.db.run(SCHEMA);
+    j.migrate();
     j.seedSettings();
     j.flush();
     return j;
+  }
+
+  /** 예전 데이터베이스에 새 칸 추가 (기존 데이터는 그대로) */
+  private migrate() {
+    const cols = this.all<{ name: string }>("PRAGMA table_info('reminders')").map((c) => c.name);
+    if (!cols.includes('repeat')) this.run("ALTER TABLE reminders ADD COLUMN repeat TEXT NOT NULL DEFAULT ''");
   }
 
   private seedSettings() {
@@ -265,16 +272,24 @@ export class JarvisDB {
   setMeta(key: string, value: string) { this.run('INSERT INTO meta(key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', [key, value]); }
 
   // ---------- 알람 / 타이머 ----------
-  addReminder(kind: 'timer' | 'alarm', label: string, due: number, source: string): ReminderRow {
+  addReminder(kind: 'timer' | 'alarm', label: string, due: number, source: string, repeat = ''): ReminderRow {
     label = label.trim().slice(0, 100) || (kind === 'timer' ? '타이머' : '알람');
     if (!Number.isFinite(due)) throw new Error('시간이 올바르지 않습니다');
-    this.run('INSERT INTO reminders(kind, label, due, created, fired, source) VALUES (?,?,?,?,0,?)', [kind, label, Math.round(due), Date.now(), source]);
+    this.run('INSERT INTO reminders(kind, label, due, created, fired, source, repeat) VALUES (?,?,?,?,0,?,?)', [kind, label, Math.round(due), Date.now(), source, kind === 'alarm' ? repeat : '']);
     const id = this.get<{ id: number }>('SELECT last_insert_rowid() AS id')!.id;
     return this.get<ReminderRow>('SELECT * FROM reminders WHERE id = ?', [id])!;
   }
   pendingReminders(): ReminderRow[] { return this.all<ReminderRow>('SELECT * FROM reminders WHERE fired = 0 ORDER BY due'); }
   dueReminders(now: number): ReminderRow[] { return this.all<ReminderRow>('SELECT * FROM reminders WHERE fired = 0 AND due <= ? ORDER BY due', [now]); }
   markReminderFired(id: number) { this.run('UPDATE reminders SET fired = ? WHERE id = ?', [Date.now(), id]); }
+  getReminder(id: number): ReminderRow | undefined { return this.get<ReminderRow>('SELECT * FROM reminders WHERE id = ?', [id]); }
+  /** 반복 알람: 다음 시각으로 옮김 (울린 기록을 쌓지 않음) */
+  moveReminder(id: number, due: number) { this.run('UPDATE reminders SET due = ? WHERE id = ?', [Math.round(due), id]); }
+  updateReminder(id: number, p: { label?: string; due?: number; repeat?: string }) {
+    if (p.label !== undefined) this.run('UPDATE reminders SET label = ? WHERE id = ? AND fired = 0', [p.label.trim().slice(0, 100) || '알람', id]);
+    if (p.due !== undefined) this.run('UPDATE reminders SET due = ? WHERE id = ? AND fired = 0', [Math.round(p.due), id]);
+    if (p.repeat !== undefined) this.run("UPDATE reminders SET repeat = ? WHERE id = ? AND fired = 0 AND kind = 'alarm'", [p.repeat, id]);
+  }
   deleteReminder(id: number) { this.run('DELETE FROM reminders WHERE id = ? AND fired = 0', [id]); }
   clearReminders() { this.run('DELETE FROM reminders WHERE fired = 0'); }
 

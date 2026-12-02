@@ -1,5 +1,6 @@
 // 비서 기능 해석: 날짜/시간, 타이머/알람, 메모, 허용된 PC 프로그램 실행
 // AI 없이 즉시 처리되며, 한국어 숫자(일곱 시, 삼십 분)와 오전/오후 표현을 이해한다.
+import { nextOccurrence, normalizeRepeat, unsupportedRepeat, type RepeatRule } from './reminders';
 import { compact, normalizeSpaces } from './korean';
 
 // ---------------- 허용된 프로그램 (이 목록 밖의 프로그램/명령은 절대 실행하지 않음) ----------------
@@ -74,14 +75,35 @@ export type AssistantIntent =
   | { kind: 'date'; dayOffset: number }
   | { kind: 'weekday'; dayOffset: number }
   | { kind: 'timer'; ms: number; label: string }
-  | { kind: 'alarm'; at: number; label: string }
+  | { kind: 'alarm'; at: number; label: string; repeat?: RepeatRule }
   | { kind: 'memo_add'; text: string }
   | { kind: 'memo_read' }
   | { kind: 'memo_clear' }
-  | { kind: 'reminder_list' }
+  | { kind: 'reminder_list'; dayOffset?: number }
+  | { kind: 'unsupported'; message: string }
   | { kind: 'reminder_clear' }
   | { kind: 'open_app'; app: string }
   | { kind: 'calc'; value: number; won: boolean };
+
+const WEEKDAY: Record<string, number> = { 일: 0, 월: 1, 화: 2, 수: 3, 목: 4, 금: 5, 토: 6 };
+
+/** 반복·요일: "매일", "평일", "주말", "매주 월요일", "월요일마다", "월수금", "월요일과 목요일", "다음 주 금요일" */
+function parseDays(n: string): { rule: RepeatRule; oneDay: number | null; nextWeek: boolean; run?: string } | null {
+  const c = n.replace(/\s/g, '');
+  if (/매일|날마다|하루도빠짐없이/.test(c)) return { rule: 'daily', oneDay: null, nextWeek: false };
+  if (/평일|주중|평일마다/.test(c)) return { rule: 'weekdays', oneDay: null, nextWeek: false };
+  if (/주말/.test(c)) return { rule: 'weekends', oneDay: null, nextWeek: false };
+  const days = new Set<number>();
+  for (const m of c.matchAll(/([월화수목금토일])요일/g)) days.add(WEEKDAY[m[1]]);
+  // 붙여 쓴 요일: "월수금", "화목" (뒤에 시각·에·마다가 옴)
+  const run = c.match(/(?:^|매주|주)([월화수목금토일]{2,7})(?=마다|에|\d|오전|오후|아침|저녁|밤|새벽|낮)/);
+  if (run && new Set(run[1]).size === run[1].length) for (const ch of run[1]) days.add(WEEKDAY[ch]);
+  if (!days.size) return null;
+  const every = /매주|마다|매[월화수목금토일]요일/.test(c) || days.size > 1;
+  const nextWeek = /다음주/.test(c);
+  if (every) return { rule: normalizeRepeat(`days:${[...days].join(',')}`), oneDay: null, nextWeek: false, run: run?.[1] };
+  return { rule: '', oneDay: [...days][0], nextWeek };
+}
 
 const REMIND_WORDS = /(알려\s*줘|알려\s*줄래|알려\s*주세요|알려\s*줘요|깨워\s*줘|깨워\s*주세요|깨워\s*줄래|알람\s*(맞춰|설정|해)\s*(줘|주세요)?|알림\s*(해|맞춰|설정)\s*(줘|주세요)?|말해\s*줘|불러\s*줘)/;
 
@@ -106,8 +128,10 @@ export function parseAssistantIntent(text: string, now: Date = new Date()): Assi
   m = raw.match(/^(.+?)\s*(?:이?라고|을|를)?\s*메모\s*(해\s*줘|해줘|해\s*둬|해둬|해|좀\s*해\s*줘|해\s*주세요|해주세요)$/);
   if (m && m[1]) return { kind: 'memo_add', text: m[1].replace(/(이?라고)$/, '').trim() };
 
-  // ----- 알람 목록/취소 -----
-  if (/^(알람|알림|타이머|예약)\s*(뭐\s*있어|목록|확인|알려)/.test(raw)) return { kind: 'reminder_list' };
+  // ----- 알람 목록/취소, 그날 일정 -----
+  const sched = c.match(/^(오늘|내일|모레)(?:의)?(일정|알람|알림|스케줄|예약|할일)(?:은|이|는)?(뭐|뭐야|뭐있어|있어|있나|알려|알려줘|말해줘|확인|몇개|어때)?/);
+  if (sched) return { kind: 'reminder_list', dayOffset: sched[1] === '내일' ? 1 : sched[1] === '모레' ? 2 : 0 };
+  if (/^(알람|알림|타이머|예약|일정)\s*(뭐\s*있어|목록|확인|알려)/.test(raw)) return { kind: 'reminder_list' };
   if (/^(알람|알림|타이머|예약)(을|를)?\s*(다\s*|전부\s*|모두\s*)?(취소|꺼|지워|삭제)/.test(raw)) return { kind: 'reminder_clear' };
 
   const n = normalizeNumbers(raw);
@@ -123,17 +147,45 @@ export function parseAssistantIntent(text: string, now: Date = new Date()): Assi
     }
   }
 
-  // ----- 알람: "내일 아침 7시에 깨워줘", "오후 3시 반에 회의 알려줘" -----
+  // ----- 지원하지 않는 반복·예외 ("공휴일 빼고", "격주", "매달"): 지어내지 않고 못 한다고 안내 -----
+  if (REMIND_WORDS.test(n) || /알람|알림/.test(n)) {
+    const un = unsupportedRepeat(n);
+    if (un) return { kind: 'unsupported', message: un };
+  }
+
+  // ----- 알람: "내일 아침 7시에 깨워줘", "오후 3시 반에 회의 알려줘", "매일 아침 7시", "평일 6시 반", "매주 월요일 9시" -----
   const t = n.match(/(오늘|내일|모레)?\s*(오전|오후|아침|저녁|밤|새벽|낮)?\s*(\d{1,2})시\s*(?:(\d{1,2})분|(반))?\s*(?:에|쯤|까지)?/);
   if (t && REMIND_WORDS.test(n)) {
     let hour = Number(t[3]);
     const minute = t[5] ? 30 : Number(t[4] ?? 0);
     if (hour > 24 || minute > 59) return null;
     const day = t[1] === '내일' ? 1 : t[1] === '모레' ? 2 : 0;
-    const ampm = t[2];
+    // 오전/오후가 시각 앞이 아니라 요일 뒤에 올 수도 있음 ("월요일 아침 9시")
+    const ampm = t[2] ?? n.match(/(오전|오후|아침|저녁|밤|새벽|낮)\s*\d{1,2}시/)?.[1];
     if ((ampm === '오후' || ampm === '저녁' || ampm === '밤' || ampm === '낮') && hour < 12) hour += 12;
     if ((ampm === '오전' || ampm === '아침' || ampm === '새벽') && hour === 12) hour = 0;
-    if (ampm === '밤' && hour === 24) hour = 0;
+    // "밤 12시"는 자정 (낮 12시가 아님)
+    if (ampm === '밤' && (hour === 24 || hour === 12)) hour = 0;
+    const days = parseDays(n);
+    // 요일로 쓴 붙여 쓴 요일("월수금")만 이름에서 뺌 ("금일 정산"의 "금일"은 그대로)
+    const labelOf = () => cleanLabel(n.replace(t[0], ' ').replace(days?.run ? new RegExp(`(^|\\s)(매주)?${days.run}(마다|에)?(?=\\s|$)`) : /$^/, ' ')) || (/깨워/.test(n) ? '기상' : '알람');
+    if (days?.rule) {
+      // 반복 알람: 오전/오후를 안 말했으면 1~4시는 오후로 (새벽 3시 반복 알람은 드묾), 나머지는 말한 그대로
+      if (!ampm && hour >= 1 && hour <= 4) hour += 12;
+      return { kind: 'alarm', at: nextOccurrence(days.rule, hour % 24, minute, now.getTime()), label: labelOf(), repeat: days.rule };
+    }
+    if (days && days.oneDay !== null) {
+      // 한 번짜리 요일 알람: 이번 주(또는 다음 주) 그 요일
+      if (!ampm && hour >= 1 && hour <= 6) hour += 12;
+      const base = new Date(now);
+      // 이번 주에서 가장 가까운 그 요일, "다음 주"면 다음 주(월~일)의 그 요일
+      const add = days.nextWeek
+        ? (((8 - base.getDay()) % 7) || 7) + ((days.oneDay + 6) % 7)
+        : (days.oneDay - base.getDay() + 7) % 7;
+      const at = new Date(base.getFullYear(), base.getMonth(), base.getDate() + add, hour % 24, minute, 0, 0);
+      if (at.getTime() <= now.getTime()) at.setDate(at.getDate() + 7);
+      return { kind: 'alarm', at: at.getTime(), label: labelOf() };
+    }
     const at = new Date(now);
     at.setSeconds(0, 0);
     at.setDate(at.getDate() + day);
@@ -166,6 +218,9 @@ export function parseAssistantIntent(text: string, now: Date = new Date()): Assi
 function cleanLabel(s: string): string {
   return normalizeSpaces(
     s.replace(REMIND_WORDS, ' ')
+      .replace(/(매일|날마다|평일|주중|주말|매주|다음\s*주|이번\s*주|[월화수목금토일]요일(마다|에|과|와|이랑|하고)?|[월화수목금토일]{2,7}(마다|에)|마다)(?=\s|$)/g, ' ')
+      // "약 먹으라고" → "약 먹기"
+      .replace(/(\S+?)으라고(?=\s|$)/g, '$1기')
       .replace(/(오늘|내일|모레|오전|오후|아침|저녁|밤|새벽|낮|타이머|알람|알림|좀|에|후에|뒤에)(?=\s|$)/g, ' ')
       .replace(/(이?라고|을|를|하라고|하는\s*거)(?=\s|$)/g, ' '),
   ).replace(/^(에|을|를)\s*/, '').trim();

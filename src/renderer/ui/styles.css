@@ -167,3 +167,11 @@ body.high-contrast .big-notice .down-reason { color: #ffd60a; }
 .setup-meter > div { height: 100%; background: var(--c); transition: width .08s linear; }
 .setup-tries { font-size: 19px; line-height: 1.6; }
 .setup-summary { font-size: 21px; line-height: 1.7; list-style: none; padding: 0; }
+
+/* ----- 알람 ----- */
+.day-picks { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.day-picks button { min-width: 44px; }
+.day-picks button.on { outline: 3px solid var(--c); }
+.ring-banner { position: fixed; left: 50%; top: 16px; transform: translateX(-50%); z-index: 60; width: min(560px, calc(100vw - 32px)); padding: 16px 18px; border-radius: 18px; background: #0b1a2e; border: 2px solid var(--c); box-shadow: 0 10px 40px rgba(0,0,0,.6); }
+.ring-title { font-size: 24px; font-weight: 800; margin-bottom: 8px; }
+body.high-contrast .ring-banner { background: #000; border-color: #ffd60a; }
