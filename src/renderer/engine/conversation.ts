@@ -582,12 +582,32 @@ export class JarvisEngine {
     });
   }
 
+  /**
+   * 말하기. 여러 문장이면 문장마다 음성을 만들어 첫 문장부터 바로 말하고,
+   * 말하는 동안 다음 문장을 미리 만든다 (긴 안내도 기다리지 않음. 측정: 7문장 28초, PSOLA
+   * 전체 한 번에 950ms → 첫 문장 59ms)
+   */
   async speak(text: string, preview?: any): Promise<void> {
     const gen = this.generation;
     const epoch = this.speechEpoch;
-    const audio = await this.fetchTts(text, preview).catch(() => null);
-    if (gen !== this.generation || epoch !== this.speechEpoch) return;
-    await this.playSpeech(text, audio, gen);
+    const stale = () => gen !== this.generation || epoch !== this.speechEpoch;
+    // 브라우저 내장 음성은 글을 바로 읽으므로 나눌 필요가 없다 (나누면 문장 사이가 끊길 뿐)
+    const parts = this.settings.voice.ttsEngine === 'browser' ? [text] : splitSentences(text);
+    if (parts.length <= 1) {
+      const audio = await this.fetchTts(text, preview).catch(() => null);
+      if (stale()) return;
+      await this.playSpeech(text, audio, gen);
+      return;
+    }
+    let next: Promise<ArrayBuffer | null> = this.fetchTts(parts[0], preview).catch(() => null);
+    for (let i = 0; i < parts.length; i++) {
+      const audio = await next;
+      if (stale()) return;
+      next = i + 1 < parts.length ? this.fetchTts(parts[i + 1], preview).catch(() => null) : Promise.resolve(null);
+      // 화면 자막은 처음부터 전체 문장을 보여 주고, 소리만 문장 단위로 이어서 재생
+      await this.playSpeech(parts[i], audio, gen, i === 0 ? text : null);
+      if (stale()) return;
+    }
   }
 
   private fetchTts(text: string, preview?: any) {
@@ -595,13 +615,16 @@ export class JarvisEngine {
     return this.api.tts(text, preview);
   }
 
-  private async playSpeech(text: string, wav: ArrayBuffer | null, gen: number) {
+  /** display: 화면·상태에 보여 줄 글 (기본은 text, null이면 이미 보여 준 것으로 보고 다시 알리지 않음) */
+  private async playSpeech(text: string, wav: ArrayBuffer | null, gen: number, display: string | null = text) {
     if (gen !== this.generation) return;
     const items = splitSentences(text).map((s) => ({ text: s, start: Date.now(), end: Infinity }));
     this.recentSpeech.push(...items);
     this.recentSpeech = this.recentSpeech.slice(-12);
-    this.setState('speaking', text);
-    this.emit('speaking', text);
+    if (display !== null) {
+      this.setState('speaking', display);
+      this.emit('speaking', display);
+    }
     try {
       if (wav) await this.audio.play(wav);
       else await this.audio.speakBrowser(text, { speed: this.settings.voice.speed, volume: this.settings.voice.volume, deep: this.settings.voice.pitchPreset !== 'natural' });
