@@ -13,6 +13,7 @@ document.head.appendChild(style);
 
 const api = new JarvisApi();
 const engine = new JarvisEngine(api);
+engine.pcMic = true; // 제어판·시작 마법사에서 고른 PC 마이크를 씀
 const $ = (id: string) => document.getElementById(id)!;
 const sub = $('sub');
 const stateEl = $('state');

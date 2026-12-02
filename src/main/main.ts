@@ -176,6 +176,7 @@ function trayMenu() {
     { label: '전체 화면', click: () => setMode('fullscreen') },
     { type: 'separator' },
     { label: 'iPhone 연결 (QR코드)', click: () => openPanel() },
+    { label: '시작 마법사', click: () => openPanel('setup') },
     { label: '긴급 정지 (Ctrl+Alt+Q)', click: () => emergencyStop() },
     { type: 'separator' },
     { label: '종료', click: () => { quitting = true; app.quit(); } },
@@ -296,6 +297,14 @@ function registerIpc() {
   on('tray:menu', () => trayMenu().popup());
   on('emergency-stop', () => emergencyStop());
   handle('engine:get-state', () => engineState);
+  // 시작 마법사의 "그 자리에서 고치기": 정해진 Windows 설정 화면만 열 수 있음 (임의 주소·명령 불가)
+  handle('desktop:open-settings', async (_e, which: string) => {
+    const pages: Record<string, string> = { mic: 'ms-settings:privacy-microphone', sound: 'ms-settings:sound' };
+    if (!pages[which]) throw new Error('열 수 없는 설정입니다');
+    if (process.platform !== 'win32') return { message: 'Windows에서만 열 수 있습니다' };
+    await shell.openExternal(pages[which]);
+    return { message: 'Windows 설정을 열었습니다' };
+  });
   handle('update:install', () => installUpdate());
   handle('update:rollback', () => rollbackUpdate());
   handle('overlay:set-mode', (_e, m) => { if (!MODES.includes(m)) throw new Error('알 수 없는 화면 모드'); setMode(m); return { message: m === 'hidden' ? '홀로그램을 숨겼습니다 (음성 호출은 계속 동작)' : undefined }; });
@@ -349,6 +358,7 @@ async function main() {
     wasmPath: join(__dirname, 'sql-wasm.wasm'),
     desktopPort: 0,
     whisperUrl: process.env.WHISPER_URL,
+    setupWizard: !SMOKE_TEST,
     log: (...a) => console.log('[server]', ...a),
     previousExe: () => { const p = previousExePath(); return p && existsSync(p) ? p : null; },
   });

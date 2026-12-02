@@ -29,6 +29,7 @@ export const CHECK_ITEMS: CheckItem[] = [
   { id: 'ai-engine', group: '설치와 시작', device: 'pc', title: 'AI(Ollama) 연결', how: ['Ollama를 켠 상태에서 "자동 측정"을 누릅니다.'], pass: 'AI 모델 이름이 보이고 연결됨으로 나옵니다.', auto: 'ai' },
   { id: 'autostart', group: '설치와 시작', device: 'pc', title: '로그인하면 자동으로 켜지고 오른쪽 아래 작은 로고', how: ['제어판에서 자동 실행을 켭니다 (승인 필요).', 'Windows에서 로그아웃했다 다시 로그인합니다.'], pass: '오른쪽 아래에 자비스 로고가 나타납니다.' },
   { id: 'firewall', group: '설치와 시작', device: 'pc', title: '방화벽: 개인 네트워크에서만 허용', how: ['"자동 측정"을 누릅니다.'], pass: 'ASTRA_JARVIS 규칙이 있고 "개인(Private)" 프로필입니다. 공용 네트워크는 허용하지 않습니다.', auto: 'firewall' },
+  { id: 'setup-wizard', group: '설치와 시작', device: 'pc', title: '시작 마법사를 처음부터 끝까지', how: ['설치 후 처음 켜면 시작 마법사가 열립니다 (제어판 위쪽 "🧭 시작 마법사"로도 열 수 있음).', '① 마이크부터 ⑤ iPhone까지 따라 하며 시계로 걸린 시간을 잽니다.'], pass: '도움 없이 끝까지 갈 수 있습니다. 걸린 시간(분)과 막힌 단계·이유를 메모에 적습니다.' },
 
   // ----- 음성 대화 (프롬프트 1, 5) -----
   { id: 'mic-level', group: '음성 대화', device: 'pc', title: '마이크 소리 크기', how: ['마이크를 켜고 "자동 측정"을 누른 뒤 3초 동안 평소 목소리로 말합니다.'], pass: '최대 크기가 10% 이상입니다. (녹음은 저장하지 않고 숫자만 기록)', auto: 'mic' },
