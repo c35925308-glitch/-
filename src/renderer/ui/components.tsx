@@ -2,6 +2,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { AllSettings, VoiceSettings, ThemeSettings } from '../../shared/settings';
 import { describeRepeat, normalizeRepeat, ruleDays } from '../../shared/reminders';
+import { BARGE_MODES } from '../../shared/barge';
 import { ENROLL_SENTENCES, proposeCorrections, bestWakeMatch, wakeWordWarnings, normalizeWakeWord, compact, type DictEntry } from '../../shared/korean';
 import type { JarvisApi } from '../engine/api';
 import type { JarvisEngine } from '../engine/conversation';
@@ -102,6 +103,8 @@ export function VoiceControls({ v, save, voices, onPreview }: { v: VoiceSettings
         </select>
         <button className="small" onClick={() => onPreview()}>🔊 음성 미리 듣기</button>
       </div>
+      <Seg label="말하는 중 끼어들기" value={v.bargeIn} options={BARGE_MODES} onChange={(x) => save({ bargeIn: x })} />
+      <p className="subtitle">자비스가 말하는 중에 "자비스, 그만" 또는 "자비스, (새 질문)"이라고 하면 멈추고 듣습니다. 스피커로는 자비스 목소리가 다시 마이크로 들어가 잘못 멈출 수 있어 기본은 이어폰·헤드셋일 때만 켜집니다.</p>
       <Seg label="음색" value={v.pitchPreset} options={[['deep', '남성 중저음'], ['low', '조금 낮게'], ['natural', '원래 음성']]} onChange={(x) => save({ pitchPreset: x })} />
       <Seg label="낮추는 방식" value={v.pitchMethod} options={[['resample', '굵게 (기존)'], ['psola', '또렷하게 (음색 유지)']]} onChange={(x) => save({ pitchMethod: x })} />
       <div className="row" role="group" aria-label="같은 문장을 방식별로 비교해 듣기">
@@ -853,6 +856,12 @@ export function WakeWordDialog({ engine, api, settings, onClose, toast }: { engi
   const neverWake = async (id: number, heard: string) => {
     const m = bestWakeMatch(heard, current);
     const what = m.heard || heard;
+    // 호출어를 정확히 말한 것이면 빼지 않음 (빼면 "자비스"에 아예 깨지 않게 됨) → 기록만 지움
+    if (settings.voice.wakeWords.some((w) => compact(w) === compact(what))) {
+      toast(`"${what}"은 호출어 그대로라 뺄 수 없습니다. 기록만 지웠습니다.`);
+      await api.clearWakeLog(id); loadLog();
+      return;
+    }
     await api.saveSettings({ voice: { wakeExclude: [...settings.voice.wakeExclude, what] } }).then(() => toast(`"${what}"에는 깨어나지 않겠습니다`), err);
     // 같은 발음을 호출어로 알아듣게 저장해 둔 사전 항목이 있으면 함께 지움 (서로 반대되는 설정이 남지 않게)
     const dict = await api.dictionary().catch(() => [] as DictEntry[]);
@@ -909,14 +918,15 @@ export function WakeWordDialog({ engine, api, settings, onClose, toast }: { engi
       <button className="big" style={{ width: '100%' }} onClick={() => { setTries([]); setStep('enroll'); }}>🎤 등록 시작</button>
 
       <h3>호출어 기록</h3>
-      <p className="subtitle">잘못 깨어났을 때 "방금은 부른 게 아니야"라고 말하면 여기에 남습니다. 호출어와 비슷했지만 알아듣지 않은 말도 남습니다 (최근 200개, 대화 기록을 지우면 함께 지워짐).</p>
+      <p className="subtitle">잘못 깨어났을 때 "방금은 부른 게 아니야"라고 말하면 여기에 남습니다. 호출어와 비슷했지만 알아듣지 않은 말, 자비스가 말하는 중에 "자비스"로 들려 멈춘 말도 남습니다 (최근 200개, 대화 기록을 지우면 함께 지워짐).</p>
+      {log.some((l) => l.kind === 'barge') && <p className="subtitle">말하는 중 멈춤: {log.filter((l) => l.kind === 'barge').length}번 · 부르지 않았는데 멈췄다면 "이 말에는 멈추지 않기"를 누르세요.</p>}
       {log.length === 0 && <p className="subtitle">기록이 없습니다.</p>}
       {log.slice(0, 30).map((l) => (
         <div key={l.id} className="row" style={{ flexWrap: 'wrap' }}>
-          <span style={{ flex: 1, minWidth: 180 }}>{l.kind === 'false' ? '잘못 깸' : '거의 호출어'} · “{l.heard}” <small className="subtitle">{new Date(l.ts).toLocaleString('ko-KR')}</small></span>
+          <span style={{ flex: 1, minWidth: 180 }}>{l.kind === 'false' ? '잘못 깸' : l.kind === 'barge' ? '말하는 중 멈춤' : '거의 호출어'} · “{l.heard}” <small className="subtitle">{new Date(l.ts).toLocaleString('ko-KR')}</small></span>
           {l.kind === 'near'
             ? <button className="small" onClick={() => acceptNear(l.id, l.heard)}>호출어로 인정</button>
-            : <button className="small" onClick={() => neverWake(l.id, l.heard)}>이 말에는 깨지 않기</button>}
+            : <button className="small" onClick={() => neverWake(l.id, l.heard)}>{l.kind === 'barge' ? '이 말에는 멈추지 않기' : '이 말에는 깨지 않기'}</button>}
           <button className="small" onClick={() => api.clearWakeLog(l.id).then(loadLog, err)}>지우기</button>
         </div>
       ))}

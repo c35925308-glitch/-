@@ -545,6 +545,12 @@ export async function createJarvisServer(opts: ServerOptions) {
     if (p === '/api/wake/log' && method === 'DELETE') { db.deleteWakeLog(); return send(res, 200, { ok: true }); }
     const wl = p.match(/^\/api\/wake\/log\/(\d+)$/);
     if (wl && method === 'DELETE') { db.deleteWakeLog(Number(wl[1])); return send(res, 200, { ok: true }); }
+    if (p === '/api/wake/barge' && method === 'POST') {
+      const heard = String((await readJson(req)).heard ?? '').replace(/[\u0000-\u001f]/g, ' ').trim();
+      if (!heard) return send(res, 400, { error: '들린 말이 없습니다' });
+      db.logWake('barge', heard, 1);
+      return send(res, 200, { ok: true });
+    }
     if (p === '/api/wake/false' && method === 'POST') {
       // 방금 깨어난 말을 "잘못 깬 것"으로 기록 (2분이 지났으면 기록할 것 없음)
       if (!lastWake || Date.now() - lastWake.ts > 120000) return send(res, 200, { logged: false });

@@ -83,8 +83,10 @@ export class JarvisApi {
   autoCheck(kind: string) { return this.json<{ measured: string; suggest: CheckStatus }>(`/api/check/auto/${encodeURIComponent(kind)}`, { method: 'POST', body: '{}' }); }
   checkReport() { return this.json<{ file: string; content: string }>('/api/check/report', { method: 'POST', body: '{}' }); }
   // ----- 호출어 기록 -----
-  wakeLog() { return this.json<Array<{ id: number; kind: 'false' | 'near'; heard: string; score: number; ts: number }>>('/api/wake/log'); }
+  wakeLog() { return this.json<Array<{ id: number; kind: 'false' | 'near' | 'barge'; heard: string; score: number; ts: number }>>('/api/wake/log'); }
   clearWakeLog(id?: number) { return this.json(id ? `/api/wake/log/${id}` : '/api/wake/log', { method: 'DELETE' }); }
+  /** 말하는 중 끼어들어 멈춘 말을 호출어 기록에 남김 (잘못 멈췄으면 사용자가 보고 고침) */
+  logBarge(heard: string) { return this.json('/api/wake/barge', { method: 'POST', body: JSON.stringify({ heard }) }); }
   reportFalseWake() { return this.json<{ logged: boolean; heard?: string }>('/api/wake/false', { method: 'POST', body: '{}' }); }
   // ----- 업데이트 (PC 전용) -----
   updateStatus() { return this.json<any>('/api/update/status'); }

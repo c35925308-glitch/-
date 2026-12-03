@@ -7,6 +7,7 @@ import { detectRepeatMisrecognition, isSelfEcho, parseYesNo, splitSentences } fr
 import { parseCommand, type ParsedCommand } from '../../shared/commands';
 import { GUIDE_TEXT, parseSettingCommand } from '../../shared/a11y';
 import { detectPersonalFact, findMemory, parseMemoryIntent, type MemoryIntent } from '../../shared/memory';
+import { bargeActive, decideBarge, isHeadphoneLabel } from '../../shared/barge';
 import { answerSchedule, describeRepeat, parseAlarmResponse } from '../../shared/reminders';
 import { ALLOWED_APPS, josa, answerTimeIntent, answerCalc, formatDurationKo, formatTimeKo, parseAssistantIntent, type AssistantIntent } from '../../shared/assistant';
 import { DEFAULT_SETTINGS, sensitivityRatio, type AllSettings } from '../../shared/settings';
@@ -82,6 +83,45 @@ export class JarvisEngine {
   constructor(api: JarvisApi) {
     this.api = api;
     this.audio.onFrame = (f) => this.onFrame(f);
+    // 이어폰을 꽂거나 빼면 끼어들기 여부가 바뀜
+    try { navigator.mediaDevices?.addEventListener?.('devicechange', () => { this.detectOutput(); }); } catch { /* */ }
+  }
+
+  // ---------------- 말하는 중 끼어들기 ----------------
+  /** 지금 소리가 나가는 장치 이름과 이어폰·헤드셋 여부 (이름을 모르면 스피커로 봄) */
+  outputLabel = '';
+  headphones = false;
+  private bargeBusy = false;
+  async detectOutput() {
+    try {
+      const outs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audiooutput');
+      const def = outs.find((d) => d.deviceId === 'default') ?? outs[0];
+      this.outputLabel = def?.label ?? '';
+      this.headphones = isHeadphoneLabel(this.outputLabel);
+      this.emit('output', { label: this.outputLabel, headphones: this.headphones });
+    } catch { /* 장치 목록을 못 읽으면 스피커로 봄 */ }
+  }
+  bargeEnabled() { return bargeActive(this.settings.voice.bargeIn ?? 'earphones', this.headphones); }
+  /** 말하는 중 들린 말: 알아들은 뒤 메아리면 무시, 호출어가 있으면 끊고 새 질문 */
+  private async checkBarge(audio: Float32Array, at: number) {
+    if (this.bargeBusy || audio.length < 16000 * 0.4) return;
+    this.bargeBusy = true;
+    try {
+      const r = await this.api.stt(this.toWav(audio), 'wake-test');
+      const d = decideBarge(r, this.echoCandidates(at));
+      if (d.action === 'echo') { this.emit('ignored', { text: r.text, reason: '자비스 자신의 음성' }); return; }
+      if (d.action === 'ignore') return;
+      // 알아듣는 사이에 이미 다 말했으면 끊을 것이 없음 (말하는 동안 들린 소리라 메아리일 수 있어 명령으로도 쓰지 않음)
+      if (this.state !== 'speaking') return;
+      this.generation++;
+      this.cancelThinking();
+      this.interruptSpeech();
+      this.setState('listening');
+      this.emit('barge', { heard: r.text, rest: d.rest });
+      this.api.logBarge(r.raw || r.text).catch(() => {});
+      if (d.rest) await this.handleUtterance(d.rest);
+      else this.startIdle();
+    } catch { /* 인식 실패: 그대로 계속 말함 */ } finally { this.bargeBusy = false; }
   }
 
   on(evt: string, cb: Listener) { if (!this.listeners.has(evt)) this.listeners.set(evt, new Set()); this.listeners.get(evt)!.add(cb); return () => this.listeners.get(evt)!.delete(cb); }
@@ -125,8 +165,9 @@ export class JarvisEngine {
       this.ep.setOptions({ ratio, pauseSeconds: 0.8, quickSilenceMs: 999999, maxUtteranceSec: 6, minSpeechMs: 200 });
       this.ep.thresholdBoost = 1;
     } else if (this.state === 'speaking') {
-      // 자비스 음성이 마이크로 들어와도 오인식하지 않도록 임계값을 높임 (사용자가 크게 말하면 말을 끊을 수 있음)
-      this.ep.setOptions({ ratio, pauseSeconds: v.pauseSeconds, quickSilenceMs: quick, maxUtteranceSec: 60, minSpeechMs: 380 });
+      // 자비스 음성이 마이크로 들어와도 오인식하지 않도록 임계값을 높임.
+      // 끼어들기("자비스, 그만")는 짧으므로 0.8초만 조용하면 끝난 것으로 보고 바로 알아듣는다 (10초 대기 없이)
+      this.ep.setOptions({ ratio, pauseSeconds: 0.8, quickSilenceMs: 999999, maxUtteranceSec: 8, minSpeechMs: 380 });
       this.ep.thresholdBoost = v.echoCancellation ? 2.5 : 4;
     } else {
       this.ep.setOptions({ ratio, pauseSeconds: v.pauseSeconds, quickSilenceMs: quick, maxUtteranceSec: 60, minSpeechMs: 220 });
@@ -138,6 +179,7 @@ export class JarvisEngine {
   async micOn() {
     if (this.state === 'stopped') this.state = 'off';
     await this.audio.startMic({ echoCancellation: this.settings.voice.echoCancellation, noiseSuppression: this.settings.voice.noiseSuppression, deviceId: this.pcMic ? this.settings.desktop?.micDeviceId || undefined : undefined });
+    void this.detectOutput(); // 마이크 권한을 받은 뒤라 장치 이름을 읽을 수 있음
     this.ep.reset();
     if (this.state === 'off') this.setState(this.wakeWordEnabled ? 'standby' : 'listening');
     this.emit('mic', true);
@@ -180,12 +222,15 @@ export class JarvisEngine {
       this.lastSpeechStartAt = Date.now();
       this.clearIdle();
       this.checkpointSeq++;
-      if (st === 'speaking') {
-        // 사용자가 말하면 자비스 음성 중단 (말 끊기): 남은 문장과 생성 중인 답변까지 취소
+      if (st === 'speaking' && this.greeting) {
+        // 짧은 인사 중에 사용자가 이어서 말함 → 인사를 멈추고 그 말을 듣는다
         this.generation++;
-        this.cancelThinking();
         this.interruptSpeech();
         this.setState('listening');
+      } else if (st === 'speaking') {
+        // 답변 중: 소리 크기만으로는 끊지 않음 (스피커로 나간 자기 목소리에 끊기던 문제). 말이 끝나면 알아듣고 판단 (checkBarge)
+        if (this.bargeEnabled()) this.emit('user-speaking', true);
+        return;
       } else if (st === 'thinking') {
         this.cancelThinking();
         this.setState('listening');
@@ -214,6 +259,14 @@ export class JarvisEngine {
     }
     if (e.type === 'end') {
       this.emit('user-speaking', false);
+      if (st === 'speaking' && this.greeting) {
+        // 인사 중에 끝난 말 = "자비스" 뒤에 이어서 한 질문 → 인사를 멈추고 그 말을 처리
+        this.generation++;
+        this.interruptSpeech();
+        this.setState('listening');
+        return void this.recognizeAndHandle(e.audio);
+      }
+      if (st === 'speaking') { if (this.bargeEnabled()) void this.checkBarge(e.audio, this.lastSpeechStartAt ?? Date.now()); return; }
       this.checkpointSeq++;
       // "자비스" 확인 중이거나 등장 중에 이어서 한 말은 버리지 않고 보관했다가 바로 처리
       if ((st === 'standby' && this.sttBusy) || st === 'waking') { this.queuedAudio = e.audio; return; }
@@ -289,10 +342,13 @@ export class JarvisEngine {
       this.setState('listening');
       return this.recognizeAndHandle(queued);
     }
-    await this.speak(this.settings.voice.greeting);
-    this.setState('listening');
+    // 인사("네, 말씀하세요") 중에는 사용자가 바로 이어 말하는 것이 자연스러움 → 말소리가 나면 인사를 끊고 듣는다 (끼어들기 설정과 무관)
+    this.greeting = true;
+    try { await this.speak(this.settings.voice.greeting); } finally { this.greeting = false; }
+    if (this.state === 'speaking') this.setState('listening');
     this.startIdle();
   }
+  private greeting = false;
 
   standby(spoken = true) {
     this.generation++;
