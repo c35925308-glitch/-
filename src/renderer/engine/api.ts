@@ -69,6 +69,10 @@ export class JarvisApi {
   clearHistory(opts: { backups?: boolean; confirm?: boolean } = {}) { return this.json<{ ok: boolean; backups: { files: number; removed: number } | null }>('/api/history', { method: 'DELETE', body: JSON.stringify(opts) }); }
   /** 절전에서 돌아옴: 서버가 음성 인식 엔진을 확인·다시 켬 */
   resume() { return this.json<{ ok: boolean; stt: boolean }>('/api/resume', { method: 'POST', body: '{}' }); }
+  // ----- 날씨 (켜기는 PC에서, 동의 필요) -----
+  weatherSettings() { return this.json<any>('/api/weather/settings'); }
+  saveWeather(p: { enabled?: boolean; consent?: boolean; placeId?: string; lat?: number; lon?: number; name?: string }) { return this.json('/api/weather/settings', { method: 'PUT', body: JSON.stringify(p) }); }
+  weatherNow(day = 0) { return this.json<{ enabled: boolean; ok?: boolean; text: string }>(`/api/weather?day=${day}`); }
   // ----- 시작 마법사 (PC 전용) -----
   setup() { return this.json<{ steps: Record<string, 'done' | 'skipped'>; current: any; finishedAt: number | null; laterAt: number | null; autoOpen: boolean }>('/api/setup'); }
   saveSetup(p: { steps?: Record<string, string>; current?: string; later?: boolean; finished?: boolean; restart?: boolean }) { return this.json('/api/setup', { method: 'PUT', body: JSON.stringify(p) }); }

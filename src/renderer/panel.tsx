@@ -7,6 +7,7 @@ import { JarvisEngine } from './engine/conversation';
 import { mountLogo, LOGO_CSS } from './ui/logo-widget';
 import { CheckHelper, measureMicLevel } from './ui/check-helper';
 import { SetupWizard } from './ui/setup-wizard';
+import { WeatherCard } from './ui/weather-card';
 import { DEFAULT_SETTINGS, type AllSettings, type VoiceSettings } from '../shared/settings';
 import { GUIDE_TEXT } from '../shared/a11y';
 import type { DictEntry } from '../shared/korean';
@@ -174,6 +175,8 @@ function App() {
         <h2>알람 · 메모 · 프로그램</h2>
         <AssistantCard api={api} reminders={reminders} memos={memos} toast={toast.show} desktop={!!desk} />
       </div>
+
+      <WeatherCard api={api} toast={toast.show} />
 
       <div className="card">
         <h2>내 목소리 맞춤</h2>

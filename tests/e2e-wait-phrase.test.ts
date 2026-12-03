@@ -49,7 +49,7 @@ describe.skipIf(!ready)('E2E: 답이 늦으면 "잠시만요"', () => {
         const w = window as any; const ev: string[] = [];
         const off1 = w.__jarvis.on('wait-phrase', (t: string) => ev.push('wait:' + t));
         const off2 = w.__jarvis.on('reply-sentence', (t: string) => ev.push('reply:' + t));
-        await w.__jarvis.ask('오늘 날씨 어때?');
+        await w.__jarvis.ask('점심 메뉴 추천해 줘');
         off1?.(); off2?.();
         return ev;
       });

@@ -58,7 +58,7 @@ const say = (text) => {
   execFileSync('espeak-ng', ['-v', 'ko', '-s', '130', '-w', f, text]);
   return K.encodeWav(K.resample(K.decodeWav(readFileSync(f)), 16000));
 };
-const WAKE = say('자비스'), QUESTIONS = ['오늘 날씨 어때', '내일 일정 알려줘', '점심 메뉴 추천해 줘'].map(say);
+const WAKE = say('자비스'), QUESTIONS = ['오늘 뭐 하면 좋을까', '내일 일정 알려줘', '점심 메뉴 추천해 줘'].map(say);
 const H = { 'x-jarvis-token': srv.desktopToken };
 // 화면처럼 WebSocket을 계속 연결해 둠 (방송 메시지도 받음)
 const ws = new WebSocket(srv.desktopUrl.replace('http', 'ws') + '/ws?token=' + srv.desktopToken);
@@ -78,7 +78,7 @@ async function cycle(i) {
   const q = await (await fetch(`${srv.desktopUrl}/api/stt?mode=utterance`, { method: 'POST', body: QUESTIONS[i % QUESTIONS.length], headers: { ...H, 'content-type': 'audio/wav' } })).json();
   t.stt = performance.now() - s;
   s = performance.now();
-  const chat = await (await fetch(`${srv.desktopUrl}/api/chat`, { method: 'POST', body: JSON.stringify({ text: q.text || '오늘 날씨 어때' }), headers: { ...H, 'content-type': 'application/json' } })).text();
+  const chat = await (await fetch(`${srv.desktopUrl}/api/chat`, { method: 'POST', body: JSON.stringify({ text: q.text || '점심 메뉴 추천해 줘' }), headers: { ...H, 'content-type': 'application/json' } })).text();
   t.chat = performance.now() - s;
   const reply = chat.split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((m) => m.type === 'done')?.reply;
   if (!reply) throw new Error('AI 답변 없음: ' + chat.slice(0, 200));
