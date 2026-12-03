@@ -25,6 +25,8 @@ const HELP = `ASTRA DRAMA SHORTS AI – 드라마 쇼츠 자동 제작
   --no-ai                  Ollama를 쓰지 않음
   --skip-sync-check        완성 영상 재인식(자막 싱크 검사) 생략
   --threads <n>            whisper 스레드 수
+  --framing <방식>         세로 화면: auto(기본, 얼굴이 충분히 보이면 얼굴 중심) | face(항상 얼굴 중심) | blur(원본 전체+흐린 배경)
+  --face-model <파일>      얼굴 인식 ONNX 모델 (기본 assets/models/face_rfb640.onnx)
 `;
 
 function parseArgs(argv: string[]): { input?: string; a: Args } {

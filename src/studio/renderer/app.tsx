@@ -239,6 +239,12 @@ function Settings({ onClose }: { onClose: () => void }) {
         <h3>설정</h3>
         <label>완성 영상 길이 (초)</label>
         <input type="number" min={15} max={180} value={s.duration} onChange={(e) => set('duration', Number(e.target.value))} />
+        <label>세로(9:16) 화면 방식</label>
+        <select value={s.framing} onChange={(e) => set('framing', e.target.value as StudioSettings['framing'])} aria-label="세로 화면 방식">
+          <option value="auto">자동 — 얼굴이 충분히 보이면 얼굴을 따라가며 화면 가득, 아니면 흐린 배경</option>
+          <option value="face">항상 얼굴 중심 (화면 가득, 양옆은 잘림)</option>
+          <option value="blur">원본 전체 + 흐린 배경 (잘림 없음)</option>
+        </select>
         <label className="row"><input type="checkbox" checked={s.useAi} onChange={(e) => set('useAi', e.target.checked)} /> Ollama로 내레이션·제목 작성 (무료 로컬 AI, 유료 API 사용 안 함)</label>
         <label className="row"><input type="checkbox" checked={s.syncCheck} onChange={(e) => set('syncCheck', e.target.checked)} /> 완성 영상 재인식으로 자막 싱크 검사 (whisper.cpp 필요)</label>
         {fields.map(([k, label, kind]) => (

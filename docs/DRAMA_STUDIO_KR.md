@@ -33,6 +33,14 @@
 - 여러 영상을 체크해 한꺼번에 제작하면 대기열에서 하나씩 처리합니다. 제작 중 "중단"은 실행 중인 FFmpeg/whisper를 즉시 멈춥니다
 - 유료 API는 쓰지 않습니다. Ollama·whisper.cpp·TTS가 없으면 숨기지 않고 상단 상태 표시와 검사 보고서에 알립니다
 
+## 얼굴 중심 세로 화면 (지시서 4번 AI · 9번)
+- ONNX Runtime Node.js + 공개 얼굴 검출 모델(Ultra-Light-Fast-Generic-Face-Detector RFB-640, MIT, 1.6MB, `assets/models`)로 선택된 장면마다 초당 3장씩 얼굴을 찾습니다 (로컬 처리)
+- 주인공 얼굴(크고 확실하고 직전 위치와 가까운 얼굴)을 따라 1080×1920으로 잘라 화면을 가득 채웁니다. 두 사람이 가까이 있으면 둘 사이를 비춥니다
+- 장면이 바뀌면(컷) 바로 옮기고, 같은 장면에서는 초당 화면 폭 25% 이내로 천천히 따라가 흔들리지 않습니다. 썸네일도 같은 기준
+- 설정 "세로 화면 방식": **자동**(얼굴이 보인 비율 50% 이상이면 얼굴 중심, 아니면 흐린 배경) / 항상 얼굴 중심 / 원본 전체+흐린 배경
+- 명령줄: `--framing auto|face|blur`, 결과 `timeline.json`에 조각별 얼굴 경로(faceKeys) 기록
+
 ## 테스트
+- `npm test` — `tests/face.test.ts`: 실제 모델로 공개 사진(NASA, 퍼블릭 도메인) 얼굴 위치 검출, 카메라 경로·컷·속도 제한
 - `npm test` — `tests/studio.test.ts`: 실제 FFmpeg로 만든 MP4/MKV/AVI·잘린 파일로 등록·손상 검사·DB·원본 보호 확인
 - `xvfb-run -a node scripts/studio-e2e.mjs <영상>` — Electron 앱을 실제로 띄워 등록 → 검사 → 권한 거부 확인 → 권한 저장 → 제작 → 결과 파일 → 원본 해시 불변 확인

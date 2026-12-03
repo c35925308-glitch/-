@@ -11,3 +11,4 @@ deliverables/
 tts-compare/
 dist-studio
 release-studio
+!assets/models/

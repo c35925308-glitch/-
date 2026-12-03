@@ -57,6 +57,10 @@ for (;;) {
     for (const f of ['shorts_9x16.mp4', 'youtube_16x9.mp4', 'subtitles.srt', 'timeline.json', 'capcut_guide.txt', 'copyright_check.txt', 'qa_report.txt', 'ASTRA_DRAMA_PROJECT.zip'])
       if (!existsSync(join(j.out_dir, f))) fail('결과 파일 없음: ' + f);
     console.log('결과 폴더:', j.out_dir);
+    const tj = JSON.parse(readFileSync(join(j.out_dir, 'timeline.json'), 'utf8'));
+    const faced = tj.items.filter((x) => x.faceKeys).length;
+    console.log(`세로 화면: ${tj.tools.find((t) => t.startsWith('세로 화면')) ?? '?'} (얼굴 경로가 있는 조각 ${faced}/${tj.items.length})`);
+    if (process.env.E2E_EXPECT_FACE && !faced) fail('얼굴 중심 세로 화면이 적용되지 않음');
     if (shots) { await page.click('.job'); await page.waitForTimeout(1500); await page.screenshot({ path: join(shots, 'studio_3_done.png') }); }
     break;
   }

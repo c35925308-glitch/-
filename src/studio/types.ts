@@ -42,11 +42,13 @@ export interface StudioSettings {
   whisperBin: string;
   whisperModel: string;
   syncCheck: boolean;
+  /** 세로 화면: auto(얼굴이 충분하면 얼굴 중심) / face / blur */
+  framing: 'auto' | 'face' | 'blur';
 }
 
 export const DEFAULT_SETTINGS: StudioSettings = {
   outputRoot: '', duration: 60, useAi: true, ollamaUrl: 'http://127.0.0.1:11434', ollamaModel: 'exaone3.5:7.8b',
-  bgm: '', bgmLicense: '', font: '', whisperBin: '', whisperModel: '', syncCheck: true,
+  bgm: '', bgmLicense: '', font: '', whisperBin: '', whisperModel: '', syncCheck: true, framing: 'auto',
 };
 
 export interface ToolStatus { name: string; ok: boolean; detail: string; required: boolean }
@@ -57,7 +59,7 @@ export interface JobEvent { job: JobRow; log?: string }
 
 /** 작업 옵션 → 제작 파이프라인 인자 */
 export function jobArgs(s: StudioSettings, v: Pick<VideoRow, 'rights' | 'credit'>, outDir: string, extraToolsDir: string): Record<string, string | boolean> {
-  const a: Record<string, string | boolean> = { out: outDir, rights: v.rights, duration: String(s.duration), 'ollama-url': s.ollamaUrl, 'ollama-model': s.ollamaModel, 'tools-dir': extraToolsDir };
+  const a: Record<string, string | boolean> = { out: outDir, rights: v.rights, duration: String(s.duration), 'ollama-url': s.ollamaUrl, 'ollama-model': s.ollamaModel, 'tools-dir': extraToolsDir, framing: s.framing };
   if (v.credit) a.credit = v.credit;
   if (!s.useAi) a['no-ai'] = true;
   if (!s.syncCheck) a['skip-sync-check'] = true;

@@ -4,15 +4,18 @@ import { basename, join } from 'node:path';
 import { mustRun } from './exec';
 import type { Layout } from './subtitles';
 import type { MediaInfo, Segment, Timeline, TimelineItem } from './types';
+import { cropXExpr } from './face';
 
 export const FPS = 30;
 export type Mode = '9x16' | '16x9';
+/** 세로 화면 방식: blur=원본 전체+흐린 배경(잘림 없음) / face=얼굴을 따라가며 화면 가득 */
+export type Framing = 'blur' | 'face';
 
 /** 9:16 화면 배치: 가로 영상은 가운데(살짝 위)에 크게, 위아래는 같은 장면을 흐리게 채운다 → 얼굴이 잘리지 않음 */
-export function layoutFor(mode: Mode, info: MediaInfo): Layout & { fgW: number; fgH: number; scaledW: number; fill: boolean } {
+export function layoutFor(mode: Mode, info: MediaInfo, framing: Framing = 'blur'): Layout & { fgW: number; fgH: number; scaledW: number; fill: boolean } {
   if (mode === '16x9') return { width: 1920, height: 1080, videoTop: 0, videoBottom: 1080, fgW: 1920, fgH: 1080, scaledW: 1920, fill: false };
   const aspect = info.width / Math.max(1, info.height);
-  if (aspect < 0.8) {
+  if (aspect < 0.8 || framing === 'face') {
     // 이미 세로 영상: 화면 전체를 채우고 자막은 가운데 아래 쪽에
     return { width: 1080, height: 1920, videoTop: 560, videoBottom: 1240, fgW: 1080, fgH: 1920, scaledW: 1080, fill: true };
   }
@@ -27,7 +30,7 @@ export function layoutFor(mode: Mode, info: MediaInfo): Layout & { fgW: number; 
 /** 영화 같은 자연스러운 색감 (과한 필터 없이 대비·채도·선명도만 살짝) */
 const GRADE = 'eq=contrast=1.06:saturation=1.05:gamma=0.98,unsharp=5:5:0.35:5:5:0';
 
-function itemVideoFilter(it: TimelineItem, mode: Mode, L: ReturnType<typeof layoutFor>): string {
+function itemVideoFilter(it: TimelineItem, mode: Mode, L: ReturnType<typeof layoutFor>, info: MediaInfo): string {
   const n = Math.round(it.outDuration * FPS);
   const D = Math.max(0.1, it.outDuration).toFixed(3);
   const head = [`setpts=(PTS-STARTPTS)/${it.speed}`, `fps=${FPS}`];
@@ -43,6 +46,12 @@ function itemVideoFilter(it: TimelineItem, mode: Mode, L: ReturnType<typeof layo
       : 'scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:-1:-1:black';
     return `[0:v]${head.join(',')},${v},${GRADE},format=yuv420p[v]`;
   }
+  if (L.fill && info.width / Math.max(1, info.height) >= 0.8) {
+    // 얼굴 중심: 높이를 1920에 맞추고 얼굴 위치를 따라 1080 폭으로 잘라낸다
+    const sc = zf ? `scale=w=-2:h='trunc(1920*${zf}/2)*2':eval=frame` : 'scale=-2:1920';
+    const v = `${sc},crop=1080:1920:x='${cropXExpr(it.faceKeys ?? [], 1080)}':y='(in_h-1920)/2'`;
+    return `[0:v]${head.join(',')},${v},${GRADE},format=yuv420p[v]`;
+  }
   if (L.fill) {
     const v = 'scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920';
     return `[0:v]${head.join(',')},${v},${GRADE},format=yuv420p[v]`;
@@ -56,12 +65,12 @@ function itemVideoFilter(it: TimelineItem, mode: Mode, L: ReturnType<typeof layo
   ].join(';');
 }
 
-export async function renderItem(ffmpeg: string, src: string, it: TimelineItem, mode: Mode, info: MediaInfo, out: string) {
-  const L = layoutFor(mode, info);
+export async function renderItem(ffmpeg: string, src: string, it: TimelineItem, mode: Mode, info: MediaInfo, out: string, framing: Framing = 'blur') {
+  const L = layoutFor(mode, info, framing);
   const span = Math.max(0.05, it.srcEnd - it.srcStart);
   await mustRun(`조각 ${it.index + 1} 렌더링(${mode})`, ffmpeg, [
     '-y', '-v', 'error', '-ss', it.srcStart.toFixed(3), '-t', (span + 0.1).toFixed(3), '-i', src,
-    '-filter_complex', itemVideoFilter(it, mode, L), '-map', '[v]', '-an',
+    '-filter_complex', itemVideoFilter(it, mode, L, info), '-map', '[v]', '-an',
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '16', '-pix_fmt', 'yuv420p', '-r', String(FPS), out,
   ]);
 }
@@ -251,10 +260,10 @@ export async function exportHighlights(ffmpeg: string, src: string, tl: Timeline
 const fmt = (s: number) => `${String(Math.floor(s / 60)).padStart(2, '0')}m${String(Math.floor(s % 60)).padStart(2, '0')}s`;
 
 /** 썸네일: 원본 장면 한 프레임 + 큰 문구 (9:16) */
-export async function renderThumbnail(opts: { ffmpeg: string; src: string; info: MediaInfo; at: number; ass: string; fontsDir: string | null; out: string; work: string }) {
-  const L = layoutFor('9x16', opts.info);
-  const it = { index: 0, srcStart: opts.at, srcEnd: opts.at + 0.2, speed: 1, freeze: 0, outDuration: 1 / FPS, zoom: false } as TimelineItem;
+export async function renderThumbnail(opts: { ffmpeg: string; src: string; info: MediaInfo; at: number; ass: string; fontsDir: string | null; out: string; work: string; framing?: Framing; faceX?: number }) {
+  const L = layoutFor('9x16', opts.info, opts.framing);
+  const it = { index: 0, srcStart: opts.at, srcEnd: opts.at + 0.2, speed: 1, freeze: 0, outDuration: 1 / FPS, zoom: false, faceKeys: opts.faceX !== undefined ? [{ t: 0, x: opts.faceX }] : undefined } as TimelineItem;
   const fonts = opts.fontsDir ? `:fontsdir='${filterPath(opts.fontsDir)}'` : '';
-  const g = itemVideoFilter(it, '9x16', L).replace(/\[v\]$/, '[pre]') + `;[pre]ass='${filterPath(basename(opts.ass))}'${fonts}[v]`;
+  const g = itemVideoFilter(it, '9x16', L, opts.info).replace(/\[v\]$/, '[pre]') + `;[pre]ass='${filterPath(basename(opts.ass))}'${fonts}[v]`;
   await mustRun('썸네일 만들기', opts.ffmpeg, ['-y', '-v', 'error', '-ss', opts.at.toFixed(3), '-i', opts.src, '-filter_complex', g, '-map', '[v]', '-frames:v', '1', '-q:v', '2', opts.out], { cwd: opts.work });
 }

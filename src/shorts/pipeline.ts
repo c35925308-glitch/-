@@ -6,7 +6,8 @@ import { basename, extname, join, resolve } from 'node:path';
 import { analyze } from './analyze';
 import { findOllama, findOnPath, findWhisper, run } from './exec';
 import { checkAudioSync, checkSubtitleSync, checkVideo, formatQa, narrationOverlap, type QaItem } from './qa';
-import { assemble, defaultFontsDir, exportHighlights, layoutFor, renderAudio, renderItem, renderThumbnail, type Mode } from './render';
+import { assemble, defaultFontsDir, exportHighlights, layoutFor, renderAudio, renderItem, renderThumbnail, type Framing, type Mode } from './render';
+import { findFaceModel, loadFaceDetector, trackFaces } from './face';
 import { aiScript, applyUserScript, templateMetadata, templateScript, type StoryContext } from './script';
 import { buildBeats, buildTimeline, chooseHook, scoreBeats, selectBeats, assignSections } from './story';
 import { buildAss, buildSrt, collectEvents } from './subtitles';
@@ -163,8 +164,29 @@ export async function produce(input: string, a: Args, hooks: ProduceHooks = {}):
   if (a.credit) meta.description = meta.description.replace(/원작: \[[^\]]*\][^\n]*/, '원작: ' + String(a.credit));
   writeFileSync(join(outDir, 'narration_script.json'), JSON.stringify({ hookText: script.hookText, narration: script.narration, source: script.source, '설명': '문장을 고친 뒤 --script narration_script.json 으로 다시 실행하면 그대로 반영됩니다. 빈 문자열이면 그 구간 내레이션을 뺍니다.' }, null, 2), 'utf8');
 
+  // 얼굴 중심 세로 화면 (auto: 얼굴이 충분히 보이면 사용, face: 항상, blur: 사용 안 함)
+  let framing: Framing = 'blur';
+  const wantFraming = String(a.framing ?? 'auto');
+  let faceInfo = '사용 안 함 (흐린 배경 방식)';
+  if (wantFraming !== 'blur' && an.width / Math.max(1, an.height) >= 0.8) {
+    const det = await loadFaceDetector(a['face-model'] ? resolve(String(a['face-model'])) : findFaceModel());
+    if ('error' in det) {
+      faceInfo = det.error;
+      (wantFraming === 'face' ? warn : log)('  얼굴 인식 불가 → 흐린 배경 방식: ' + det.error);
+    } else {
+      log('  얼굴 인식 (' + det.detail + ')');
+      const fr = await trackFaces({ ffmpeg, src, info: an, items: tl.items, cuts: an.scenes, detector: det, progress: (f) => hooks.progress?.(f * 0.9, '얼굴 인식'), cancelled: hooks.cancelled });
+      const pct = Math.round(fr.coverage * 100);
+      if (wantFraming === 'face' || fr.coverage >= 0.5) { framing = 'face'; faceInfo = `얼굴 중심 세로 화면 (얼굴 보인 비율 ${pct}%, 표본 ${fr.samples}장)`; }
+      else faceInfo = `얼굴이 보인 비율 ${pct}%로 적어 흐린 배경 방식 사용`;
+      log('  ' + faceInfo);
+    }
+  }
+  if (framing !== 'face') for (const it of tl.items) delete it.faceKeys;
+  tools.push(`세로 화면: ${faceInfo}`);
+
   step(5, '자동 자막 (대사/내레이션 분리)');
-  const L9 = layoutFor('9x16', an), L16 = layoutFor('16x9', an);
+  const L9 = layoutFor('9x16', an, framing), L16 = layoutFor('16x9', an);
   const ass9 = join(work, 'subtitles.ass'), ass16 = join(work, 'subtitles_16x9.ass');
   writeFileSync(ass9, buildAss(tl, L9, font), 'utf8');
   writeFileSync(ass16, buildAss(tl, L16, font), 'utf8');
@@ -180,7 +202,7 @@ export async function produce(input: string, a: Args, hooks: ProduceHooks = {}):
   for (const mode of ['9x16', '16x9'] as Mode[]) tl.items.forEach((_it, i) => { files[mode][i] = join(work, `item_${mode}_${String(i).padStart(2, '0')}.mp4`); jobs.push({ mode, i }); });
   await pool(jobs, Math.max(1, Math.min(4, Math.floor(availableParallelism() / 2))), async ({ mode, i }) => {
     if (hooks.cancelled?.()) throw new Cancelled();
-    await renderItem(ffmpeg, src, tl.items[i], mode, an, files[mode][i]);
+    await renderItem(ffmpeg, src, tl.items[i], mode, an, files[mode][i], framing);
     hooks.progress?.(++doneJobs / jobs.length, `조각 ${doneJobs}/${jobs.length}`);
   });
   log(`  조각 ${jobs.length}개 완료`);
@@ -206,8 +228,9 @@ export async function produce(input: string, a: Args, hooks: ProduceHooks = {}):
   for (let k = 0; k < 3; k++) {
     const text = meta.thumbnailTexts[k] ?? meta.thumbnailTexts[0] ?? script.hookText;
     const assFile = join(work, `thumb_${k + 1}.ass`);
-    writeFileSync(assFile, thumbAss(text, font, L9.videoTop), 'utf8');
-    await renderThumbnail({ ffmpeg, src, info: an, at: thumbs[k] ?? thumbs[0], ass: assFile, fontsDir, out: join(thumbDir, `thumb_${k + 1}.jpg`), work });
+    writeFileSync(assFile, thumbAss(text, font, framing === 'face' ? Math.min(L9.videoTop, 380) : L9.videoTop), 'utf8');
+    const at = thumbs[k] ?? thumbs[0];
+    await renderThumbnail({ ffmpeg, src, info: an, at, ass: assFile, fontsDir, out: join(thumbDir, `thumb_${k + 1}.jpg`), work, framing, faceX: faceXAt(tl, at) });
   }
   copyFileSync(join(thumbDir, 'thumb_1.jpg'), join(outDir, 'thumbnail.jpg'));
 
@@ -256,6 +279,14 @@ export async function produce(input: string, a: Args, hooks: ProduceHooks = {}):
   log(`\n완료 (${((Date.now() - started) / 1000).toFixed(0)}초): ${outDir}`);
   log(failed.length ? `확인 필요 항목 ${failed.length}개 — qa_report.txt를 보세요.` : '모든 검사 통과.');
   return { outDir, files: entries.map(([n]) => n), failed: failed.length, warnings, seconds: (Date.now() - started) / 1000 };
+}
+
+/** 썸네일 시각(원본 기준)의 얼굴 중심 x */
+function faceXAt(tl: Timeline, at: number): number | undefined {
+  const it = tl.items.find((x) => x.faceKeys?.length && at >= x.srcStart && at <= x.srcEnd);
+  if (!it?.faceKeys) return undefined;
+  const t = it.freeze + (at - it.srcStart) / it.speed;
+  return it.faceKeys.reduce((a, b) => (Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a)).x;
 }
 
 function pickThumbFrames(tl: Timeline, picked: Beat[]): number[] {
@@ -359,6 +390,7 @@ function timelineJson(src: string, an: Awaited<ReturnType<typeof analyze>>, tl: 
       narration: it.narration ? { text: it.narration.text, duration: +it.narration.duration.toFixed(3) } : null,
       dialogue: it.dialogue.map((d) => ({ start: d.start, end: d.end, text: d.text })),
       reasons: it.reasons,
+      faceKeys: it.faceKeys ?? null,
     })),
     notes: tl.notes,
     metadataSource: meta.source,
