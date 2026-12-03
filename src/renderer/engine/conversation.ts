@@ -7,6 +7,7 @@ import { detectRepeatMisrecognition, isSelfEcho, parseYesNo, splitSentences } fr
 import { parseCommand, type ParsedCommand } from '../../shared/commands';
 import { GUIDE_TEXT, parseSettingCommand } from '../../shared/a11y';
 import { detectPersonalFact, findMemory, parseMemoryIntent, type MemoryIntent } from '../../shared/memory';
+import { answerSchedule, describeRepeat, parseAlarmResponse } from '../../shared/reminders';
 import { ALLOWED_APPS, josa, answerTimeIntent, answerCalc, formatDurationKo, formatTimeKo, parseAssistantIntent, type AssistantIntent } from '../../shared/assistant';
 import { DEFAULT_SETTINGS, sensitivityRatio, type AllSettings } from '../../shared/settings';
 
@@ -54,6 +55,9 @@ export class JarvisEngine {
   private lastHeard: { text: string; ts: number } | null = null;
   /** "메모장을 열까요?"처럼 실행 전에 확인이 필요한 일 */
   private pendingAction: { run: () => Promise<void>; ts: number } | null = null;
+  /** 방금 울린 알람: 1분 안에 "5분 뒤에 다시" / "그만"이라고 하면 처리 */
+  private ringing: { id: number; label: string; repeat: string; ts: number } | null = null;
+  private ringTimer: number | null = null;
   /** "혹시 ○○라고 하셨나요?" 확인 대기 */
   private pendingConfirm: { text: string; pairs: Array<{ heard: string; intended: string }>; ts: number } | null = null;
   private chatAbort: AbortController | null = null;
@@ -346,6 +350,12 @@ export class JarvisEngine {
       this.startIdle();
       return;
     }
+    // 알람이 울린 직후: "5분 뒤에 다시", "그만" (1분 안)
+    const ring = this.ringing;
+    if (ring && Date.now() - ring.ts < 60000) {
+      const ar = parseAlarmResponse(text);
+      if (ar) { this.ringing = null; return this.answerAlarm(ring, ar).catch((e) => { this.reportError(e); return this.reply('처리하지 못했습니다.'); }); }
+    }
     // "메모장을 열까요?" 같은 확인에 대한 대답 (30초 안)
     const pa = this.pendingAction;
     this.pendingAction = null;
@@ -533,7 +543,13 @@ export class JarvisEngine {
         return this.reply(`${formatDurationKo(i.ms)} 뒤에 ${i.label === '타이머' ? '알려드리겠습니다.' : `"${i.label}" 알림을 드리겠습니다.`}`);
       }
       case 'alarm': {
-        await this.api.addReminder({ kind: 'alarm', label: i.label, due: i.at });
+        await this.api.addReminder({ kind: 'alarm', label: i.label, due: i.at, repeat: i.repeat || undefined });
+        if (i.repeat) {
+          const next = new Date(i.at);
+          const days = Math.round((new Date(i.at).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86400000);
+          const nextWord = days === 0 ? '오늘' : days === 1 ? '내일' : `${next.getMonth() + 1}월 ${next.getDate()}일`;
+          return this.reply(`${describeRepeat(i.repeat)} ${formatTimeKo(next)}에 "${i.label}" 알람을 맞췄습니다. 처음 울리는 때는 ${nextWord} ${formatTimeKo(next)}입니다.`);
+        }
         const days = Math.round((new Date(i.at).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86400000);
         const dayWord = days === 0 ? '오늘' : days === 1 ? '내일' : days === 2 ? '모레' : `${new Date(i.at).getMonth() + 1}월 ${new Date(i.at).getDate()}일`;
         return this.reply(`${dayWord} ${formatTimeKo(new Date(i.at))}에 "${i.label}" 알림을 맞췄습니다.`);
@@ -552,10 +568,13 @@ export class JarvisEngine {
         if (!memos.length) return this.reply('지울 메모가 없습니다.');
         return this.confirmThen(`메모 ${memos.length}개를 모두 지울까요?`, async () => { await this.api.clearMemos(); await this.reply('메모를 모두 지웠습니다.'); });
       }
+      case 'unsupported':
+        return this.reply(i.message);
       case 'reminder_list': {
+        if (i.dayOffset !== undefined) return this.reply(answerSchedule(await this.api.reminders(), i.dayOffset));
         const rs = await this.api.reminders();
         if (!rs.length) return this.reply('예약된 알림이 없습니다.');
-        const list = rs.slice(0, 8).map((r: any) => `${formatTimeKo(new Date(r.due))} ${r.label}.`).join(' ');
+        const list = rs.slice(0, 8).map((r: any) => `${r.repeat ? describeRepeat(r.repeat) + ' ' : ''}${formatTimeKo(new Date(r.due))} ${r.label}.`).join(' ');
         return this.reply(`알림이 ${rs.length}개 있습니다. ${list}`);
       }
       case 'reminder_clear': {
@@ -595,9 +614,24 @@ export class JarvisEngine {
     }
   }
 
-  /** 알람/타이머 알림: 알림음 → 홀로그램 등장 → 음성 → 원래 상태로 */
-  async announce(r: { label: string; kind: string; due: number }, missed = false) {
+  /** 울린 알람에 대한 대답: 다시 알림 / 끄기 */
+  private async answerAlarm(ring: { id: number; label: string; repeat: string }, ar: NonNullable<ReturnType<typeof parseAlarmResponse>>) {
+    if (ar.kind === 'snooze') {
+      await this.api.snoozeReminder(ring.id, ar.minutes);
+      return this.reply(`${ar.minutes}분 뒤에 다시 알려 드리겠습니다.`);
+    }
+    if (ring.repeat) {
+      const next = (await this.api.reminders()).find((x: any) => x.id === ring.id);
+      if (next) return this.reply(`알람을 껐습니다. 다음 알람은 ${answerNext(next.due)}입니다.`);
+    }
+    return this.reply('알람을 껐습니다.');
+  }
+
+  /** 알람/타이머 알림: 알림음 → 홀로그램 등장 → 음성 → 1분 동안 "다시"/"그만"을 들음 → 원래 상태로 */
+  async announce(r: { id?: number; label: string; kind: string; due: number; repeat?: string }, missed = false) {
     this.emit('reminder', { reminder: r, missed });
+    // 알리는 동안에도 "그만" / "5분 뒤에 다시"를 받을 수 있게 바로 기억
+    if (r.id !== undefined) this.ringing = { id: r.id, label: r.label, repeat: r.repeat ?? '', ts: Date.now() };
     if (this.state === 'stopped') return; // 긴급 정지 중에는 소리를 내지 않음 (화면 표시만)
     const prev = this.state;
     this.generation++;
@@ -606,6 +640,16 @@ export class JarvisEngine {
     this.emit('wake');
     await this.audio.chime().catch(() => {});
     await this.speak(`${missed ? '놓친 알림입니다.' : '알림입니다.'} ${r.label}${r.kind === 'alarm' ? `, ${formatTimeKo(new Date(r.due))}` : ''}`);
+    // 호출어 없이 "5분 뒤에 다시" / "그만"이라고 대답할 수 있게 잠시(10초) 듣기
+    if (r.id !== undefined && this.audio.micOn) {
+      this.setState('listening');
+      if (this.ringTimer) clearTimeout(this.ringTimer);
+      this.ringTimer = window.setTimeout(() => {
+        this.ringTimer = null;
+        if (this.state === 'listening' && !this.ep.isSpeaking && (prev === 'standby' || prev === 'off')) this.standby(false);
+      }, 10000);
+      return;
+    }
     if (prev === 'standby' || prev === 'off') this.standby(false);
     else { this.setState('listening'); this.startIdle(); }
   }
@@ -719,4 +763,11 @@ export class JarvisEngine {
   }
 
   getLevels() { return this.audio.levels(); }
+}
+
+/** 다음 알람 시각 말하기: "내일 오전 7시" */
+function answerNext(due: number): string {
+  const days = Math.round((new Date(due).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86400000);
+  const d = new Date(due);
+  return `${days === 0 ? '오늘' : days === 1 ? '내일' : days === 2 ? '모레' : `${d.getMonth() + 1}월 ${d.getDate()}일`} ${formatTimeKo(d)}`;
 }

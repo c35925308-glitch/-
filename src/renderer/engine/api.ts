@@ -107,9 +107,13 @@ export class JarvisApi {
   historySummary() { return this.json<{ summary: string; count: number }>('/api/history/summary'); }
   summarizeHistory(deleteOriginal: boolean) { return this.json<{ summary: string; summarized: number; deleted: number }>('/api/history/summarize', { method: 'POST', body: JSON.stringify({ deleteOriginal }) }); }
   reminders() { return this.json<any[]>('/api/reminders'); }
-  addReminder(r: { kind: 'timer' | 'alarm'; label: string; ms?: number; due?: number }) { return this.json('/api/reminders', { method: 'POST', body: JSON.stringify(r) }); }
+  addReminder(r: { kind: 'timer' | 'alarm'; label: string; ms?: number; due?: number; repeat?: string }) { return this.json('/api/reminders', { method: 'POST', body: JSON.stringify(r) }); }
   deleteReminder(id: number) { return this.json(`/api/reminders/${id}`, { method: 'DELETE' }); }
   clearReminders() { return this.json('/api/reminders', { method: 'DELETE' }); }
+  /** 반복 규칙·시각("07:30")·이름 고치기 */
+  updateReminder(id: number, p: { repeat?: string; time?: string; label?: string }) { return this.json(`/api/reminders/${id}`, { method: 'PUT', body: JSON.stringify(p) }); }
+  /** 울린 알람을 n분 뒤에 다시 */
+  snoozeReminder(id: number, minutes = 5) { return this.json(`/api/reminders/${id}/snooze`, { method: 'POST', body: JSON.stringify({ minutes }) }); }
   memos() { return this.json<any[]>('/api/memos'); }
   addMemo(text: string) { return this.json('/api/memos', { method: 'POST', body: JSON.stringify({ text }) }); }
   deleteMemo(id: number) { return this.json(`/api/memos/${id}`, { method: 'DELETE' }); }

@@ -1,6 +1,7 @@
 // PC 제어판과 iPhone 앱이 함께 쓰는 React 구성요소
 import React, { useEffect, useRef, useState } from 'react';
 import type { AllSettings, VoiceSettings, ThemeSettings } from '../../shared/settings';
+import { describeRepeat, normalizeRepeat, ruleDays } from '../../shared/reminders';
 import { ENROLL_SENTENCES, proposeCorrections, bestWakeMatch, wakeWordWarnings, normalizeWakeWord, compact, type DictEntry } from '../../shared/korean';
 import type { JarvisApi } from '../engine/api';
 import type { JarvisEngine } from '../engine/conversation';
@@ -416,10 +417,57 @@ function WakeEngineRow({ api, wake, reload, toast }: { api: JarvisApi; wake: any
 }
 
 /** 알람·타이머·메모·허용된 프로그램 (PC 제어판과 iPhone 공용) */
+/** 반복 규칙 고르기: 반복 안 함 / 매일 / 평일 / 주말 / 요일 직접 */
+export function RepeatPicker({ value, onChange, label }: { value: string; onChange: (v: string) => void; label: string }) {
+  const days = ruleDays(value) ?? [];
+  const custom = value.startsWith('days:');
+  const names = ['일', '월', '화', '수', '목', '금', '토'];
+  const setDay = (d: number) => {
+    const next = days.includes(d) ? days.filter((x) => x !== d) : [...days, d];
+    if (!next.length) return; // 요일을 하나도 안 고를 수는 없음 (반복을 끄려면 "반복 안 함")
+    onChange(next.length ? normalizeRepeat(`days:${next.join(',')}`) || `days:${next.join(',')}` : '');
+  };
+  return (
+    <>
+      <select aria-label={label} value={custom ? 'custom' : value} onChange={(e) => onChange(e.target.value === 'custom' ? 'days:1' : e.target.value)}>
+        <option value="">반복 안 함</option>
+        <option value="daily">매일</option>
+        <option value="weekdays">평일 (월~금)</option>
+        <option value="weekends">주말 (토·일)</option>
+        <option value="custom">요일 고르기</option>
+      </select>
+      {custom && (
+        <span role="group" aria-label={label + ' 요일'} className="day-picks">
+          {[1, 2, 3, 4, 5, 6, 0].map((d) => <button key={d} type="button" className={'small ' + (days.includes(d) ? 'on' : '')} aria-pressed={days.includes(d)} onClick={() => setDay(d)}>{names[d]}</button>)}
+        </span>
+      )}
+    </>
+  );
+}
+
+/** 알람이 울릴 때: "5분 뒤 다시" / "그만" (말로도 할 수 있음) */
+export function RingBanner({ ring, api, onDone, toast }: { ring: { reminder: any; missed: boolean } | null; api: JarvisApi; onDone: () => void; toast: (m: string) => void }) {
+  if (!ring) return null;
+  const r = ring.reminder;
+  return (
+    <div className="ring-banner" role="alertdialog" aria-label="알람">
+      <div className="ring-title">⏰ {ring.missed ? '놓친 알림' : '알림'} · {r.label}{r.repeat ? ` (${describeRepeat(r.repeat)})` : ''}</div>
+      <div className="row">
+        <button className="big" onClick={() => api.snoozeReminder(r.id, 5).then(() => { toast('5분 뒤에 다시 알려 드립니다'); onDone(); }, (e) => toast(e.message))}>⏰ 5분 뒤 다시</button>
+        <button className="big" onClick={onDone}>그만</button>
+      </div>
+      <p className="subtitle">말로도 됩니다: "5분 뒤에 다시", "그만"</p>
+    </div>
+  );
+}
+
+const hhmm = (ms: number) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+
 export function AssistantCard({ api, reminders, memos, toast, desktop }: { api: JarvisApi; reminders: any[]; memos: any[]; toast: (m: string) => void; desktop: boolean }) {
   const [memo, setMemo] = useState('');
   const [label, setLabel] = useState('');
   const [time, setTime] = useState('07:00');
+  const [repeat, setRepeat] = useState('');
   const [, tick] = useState(0);
   useEffect(() => { const t = setInterval(() => tick((x) => x + 1), 1000); return () => clearInterval(t); }, []);
   const err = (e: any) => toast(e.message);
@@ -428,7 +476,7 @@ export function AssistantCard({ api, reminders, memos, toast, desktop }: { api: 
     const [h, m] = time.split(':').map(Number);
     const d = new Date(); d.setHours(h, m, 0, 0);
     if (d.getTime() <= Date.now()) d.setDate(d.getDate() + 1);
-    api.addReminder({ kind: 'alarm', label: label || '알람', due: d.getTime() }).then(() => { toast(`${d.getMonth() + 1}/${d.getDate()} ${time} 알람을 맞췄습니다`); setLabel(''); }, err);
+    api.addReminder({ kind: 'alarm', label: label || '알람', due: d.getTime(), repeat: repeat || undefined }).then(() => { toast(repeat ? `${describeRepeat(repeat)} ${time} 알람을 맞췄습니다` : `${d.getMonth() + 1}/${d.getDate()} ${time} 알람을 맞췄습니다`); setLabel(''); }, err);
   };
   return (
     <>
@@ -441,16 +489,22 @@ export function AssistantCard({ api, reminders, memos, toast, desktop }: { api: 
       </div>
       <div className="row">
         <input type="time" aria-label="알람 시각" value={time} onChange={(e) => setTime(e.target.value)} style={{ minHeight: 50, fontSize: 20 }} />
+        <RepeatPicker label="새 알람 반복" value={repeat} onChange={setRepeat} />
         <button className="small" onClick={addAlarm}>알람 추가</button>
         {reminders.length > 0 && <button className="small" onClick={() => confirm('알림을 모두 취소할까요?') && api.clearReminders().catch(err)}>모두 취소</button>}
       </div>
       <table><tbody>
         {reminders.map((r) => (
           <tr key={r.id}>
-            <td>{r.kind === 'timer' ? '⏱' : '⏰'} {r.label}</td>
-            <td>{new Date(r.due).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</td>
-            <td className="value">{fmt(r.due - Date.now())} 남음</td>
-            <td><button className="small" onClick={() => api.deleteReminder(r.id).catch(err)}>취소</button></td>
+            <td>{r.kind === 'timer' ? '⏱' : '⏰'} {r.label}{r.repeat ? <span className="subtitle"> · {describeRepeat(r.repeat)}</span> : null}</td>
+            <td>
+              {r.kind === 'alarm'
+                ? <input type="time" aria-label={`${r.label} 시각`} value={hhmm(r.due)} onChange={(e) => e.target.value && api.updateReminder(r.id, { time: e.target.value }).catch(err)} />
+                : new Date(r.due).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+              {r.kind === 'alarm' && <RepeatPicker label={`${r.label} 반복`} value={r.repeat ?? ''} onChange={(v) => api.updateReminder(r.id, { repeat: v }).catch(err)} />}
+            </td>
+            <td className="value">{r.repeat ? '다음 ' : ''}{fmt(r.due - Date.now())} 남음</td>
+            <td><button className="small" onClick={() => api.deleteReminder(r.id).catch(err)}>{r.repeat ? '끄기' : '취소'}</button></td>
           </tr>
         ))}
         {!reminders.length && <tr><td className="subtitle">예약된 알림이 없습니다. "10분 뒤에 알려줘", "내일 아침 7시에 깨워줘"라고 말해 보세요.</td></tr>}

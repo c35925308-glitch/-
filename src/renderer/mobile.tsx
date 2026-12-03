@@ -10,7 +10,7 @@ import type { DictEntry } from '../shared/korean';
 import { GUIDE_TEXT } from '../shared/a11y';
 import { CheckHelper, measureMicLevel } from './ui/check-helper';
 import { diagnoseDown, DOWN_TEXT, retryDelayMs, agoText, cleanAskParam, shortcutUrls, type DownReason } from '../shared/connection';
-import { useToast, Modal, VoiceControls, ThemeControls, DictionaryDialog, RecognitionTestDialog, EnrollDialog, PronunciationTuneDialog, HistoryView, TextAsk, AssistantCard, MemoryCard, useA11yTheme } from './ui/components';
+import { useToast, Modal, VoiceControls, ThemeControls, DictionaryDialog, RecognitionTestDialog, EnrollDialog, PronunciationTuneDialog, HistoryView, TextAsk, AssistantCard, RingBanner, MemoryCard, useA11yTheme } from './ui/components';
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
 
@@ -77,6 +77,9 @@ function Main({ token, onRevoked }: { token: string; onRevoked: (why?: DownReaso
   const canvas = useRef<HTMLCanvasElement>(null);
   const holo = useRef<Hologram>();
   const toast = useToast();
+  // 울리는 알람: "5분 뒤 다시" / "그만" 버튼 (1분 뒤 자동으로 닫힘)
+  const [ring, setRing] = useState<{ reminder: any; missed: boolean } | null>(null);
+  useEffect(() => { if (!ring) return; const t = setTimeout(() => setRing(null), 60000); return () => clearTimeout(t); }, [ring]);
   const wantMic = useRef(false);
   const [micOn, setMicOn] = useState(false);
   const [reminders, setReminders] = useState<any[]>([]);
@@ -114,6 +117,7 @@ function Main({ token, onRevoked }: { token: string; onRevoked: (why?: DownReaso
       if (m.type === 'memos') setMemos(m.memos);
       if (m.type === 'reminder') {
         setSub('⏰ ' + m.reminder.label);
+        setRing({ reminder: m.reminder, missed: !!m.missed });
         // 화면을 눌러 소리가 켜진 상태에서만 음성으로 알림 (iOS 정책)
         if (startedRef.current) engine.announce(m.reminder, m.missed); else toast.show('⏰ 알림: ' + m.reminder.label);
       }
@@ -295,6 +299,7 @@ function Main({ token, onRevoked }: { token: string; onRevoked: (why?: DownReaso
           }}>연결 해제</button>
         </Modal>
       )}
+      <RingBanner ring={ring} api={api} toast={toast.show} onDone={() => setRing(null)} />
       {toast.node}
     </div>
   );

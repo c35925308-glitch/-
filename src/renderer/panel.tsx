@@ -12,7 +12,7 @@ import { GUIDE_TEXT } from '../shared/a11y';
 import type { DictEntry } from '../shared/korean';
 import {
   useToast, Modal, VoiceControls, ClearHistoryDialog, DataDialog, UpdateCard, WakeWordDialog, ThemeControls, DictionaryDialog, RecognitionTestDialog, EnrollDialog,
-  PronunciationTuneDialog, HistoryView, TextAsk, Slider, Toggle, Seg, ModelPanel, AssistantCard, MemoryCard, useA11yTheme,
+  PronunciationTuneDialog, HistoryView, TextAsk, Slider, Toggle, Seg, ModelPanel, AssistantCard, RingBanner, MemoryCard, useA11yTheme,
 } from './ui/components';
 
 const desk = window.jarvisDesktop;
@@ -45,6 +45,9 @@ function App() {
   const [memos, setMemos] = useState<any[]>([]);
   const [memories, setMemories] = useState<any[]>([]);
   const toast = useToast();
+  // 울리는 알람: "5분 뒤 다시" / "그만" 버튼 (1분 뒤 자동으로 닫힘)
+  const [ring, setRing] = useState<{ reminder: any; missed: boolean } | null>(null);
+  useEffect(() => { if (!ring) return; const t = setTimeout(() => setRing(null), 60000); return () => clearTimeout(t); }, [ring]);
   const logoRef = React.useRef<HTMLDivElement>(null);
   const logo = React.useRef<ReturnType<typeof mountLogo>>();
 
@@ -56,7 +59,7 @@ function App() {
       if (m.type === 'sync' && m.history) setHistory(m.history);
       if (m.type === 'reminders') setReminders(m.reminders);
       if (m.type === 'memos') setMemos(m.memos);
-      if (m.type === 'reminder') toast.show((m.missed ? '놓친 알림: ' : '⏰ 알림: ') + m.reminder.label);
+      if (m.type === 'reminder') { toast.show((m.missed ? '놓친 알림: ' : '⏰ 알림: ') + m.reminder.label); setRing({ reminder: m.reminder, missed: !!m.missed }); }
       if (m.type === 'hello') { setS(m.settings); setDict(m.dictionary); setHistory(m.history); setDevices(m.devices); engine.applySettings(m.settings); }
       if (m.type === 'settings' || m.type === 'sync') { setS(m.settings); engine.applySettings(m.settings); if (m.dictionary) setDict(m.dictionary); }
       if (m.type === 'dictionary') setDict(m.dictionary);
@@ -313,6 +316,7 @@ function App() {
       )}
       {dialog === 'clear' && <ClearHistoryDialog api={api} count={history.length} desktop onClose={() => setDialog(null)} toast={toast.show} />}
       {dialog === 'data' && <DataDialog api={api} onClose={() => setDialog(null)} toast={toast.show} />}
+      <RingBanner ring={ring} api={api} toast={toast.show} onDone={() => setRing(null)} />
       {toast.node}
     </div>
   );
