@@ -30,7 +30,7 @@ import { PLACES, WEATHER_CONSENT_TEXT, WEATHER_FAIL, WEATHER_OFF, WEATHER_TTL_MS
 import { lastOccurrence, nextOccurrence, normalizeRepeat } from '../shared/reminders';
 import { CHECK_ITEMS, sanitizeResult, checkReport, reportFileName, firewallVerdict, type CheckResult, type CheckStatus } from '../shared/checklist';
 
-export const VERSION = '15.0.0';
+export const VERSION = '15.1.0';
 
 export interface ServerOptions {
   dataDir: string;

@@ -1,7 +1,7 @@
 {
   "name": "astra-jarvis-ai",
   "productName": "ASTRA JARVIS AI",
-  "version": "15.0.0",
+  "version": "15.1.0",
   "description": "ASTRA JARVIS AI 15.0 FINAL ULTIMATE - 한국어 개인 맞춤형 음성 AI 비서 (Windows + iPhone)",
   "main": "dist/main.cjs",
   "private": true,
