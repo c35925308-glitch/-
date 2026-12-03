@@ -126,9 +126,10 @@ function registerIpc() {
   h('videos:reveal', (id: number) => { const v = db.video(id); if (v) shell.showItemInFolder(v.path); });
 
   h('jobs:list', () => db.jobs());
-  h('jobs:start', (ids: number[]) => {
+  h('jobs:start', (ids: number[], o?: { count?: number; duration?: number }) => {
     const started = [], errors: string[] = [];
-    for (const id of ids) { try { started.push(queue.enqueue(id)); } catch (e) { errors.push(String((e as Error).message)); } }
+    const count = Number(o?.count ?? 1), duration = Number(o?.duration ?? db.settings().duration);
+    for (const id of ids) { try { started.push(...queue.enqueueSeries(id, count, duration)); } catch (e) { errors.push(String((e as Error).message)); } }
     return { started, errors };
   });
   h('jobs:cancel', (id: number) => { queue.cancel(id); return true; });
@@ -146,8 +147,8 @@ function registerIpc() {
     if (!j || j.status !== 'done') throw new Error('완료된 결과만 편집할 수 있습니다.');
     const v = db.video(j.video_id);
     if (!v || !existsSync(v.path)) throw new Error('원본 영상을 찾을 수 없습니다.');
-    const opts = JSON.parse(j.options) as { settings?: { duration?: number }; edit?: { args?: { duration?: string } } };
-    const data = loadEdit(j.out_dir, Number(opts.edit?.args?.duration ?? opts.settings?.duration ?? 60));
+    const opts = JSON.parse(j.options) as { settings?: { duration?: number }; duration?: number; edit?: { args?: { duration?: string } } };
+    const data = loadEdit(j.out_dir, Number(opts.edit?.args?.duration ?? opts.duration ?? opts.settings?.duration ?? 60));
     return { ...data, sourceUrl: mediaUrl(v.path), sourceDuration: v.duration, videoName: v.name, proxy: needsProxy({ videoCodec: v.video_codec }, v.path) };
   });
   h('edit:source-proxy', async (id: number) => { const j = db.job(id); const v = j && db.video(j.video_id); if (!v) throw new Error('영상 없음'); return mediaUrl(await makeProxy(tool('ffmpeg'), v.path, CACHE)); });

@@ -13,6 +13,8 @@ const HELP = `ASTRA DRAMA SHORTS AI – 드라마 쇼츠 자동 제작
   --credit "<원작 표기>"   설명글에 넣을 원작 정보 (예: "작품명 3화 / 방송사")
   --duration <초>          완성 길이 (기본 60)
   --dialogue-srt <파일>    대사 자막(SRT)을 직접 제공 (음성 인식 대신 사용. 인식 결과를 고친 transcript.srt도 가능)
+  --exclude <파일>         여러 편 만들기: 앞 편 edit_plan.json 경로 목록(JSON 배열)을 주면 그 구간은 다시 쓰지 않음
+  --episode <n/전체>       편 번호 (제목에 "(n편)" 표시)
   --plan <파일>            고친 장면 구성(edit_plan.json: 후킹 구간, 장면 순서·구간·구성)으로 다시 만들기
   --script <파일>          고친 내레이션 대본(narration_script.json)으로 다시 만들기
   --narration-dir <폴더>   직접 녹음한 내레이션 (setup.wav, conflict.wav, rising.wav, climax.wav, ending.wav)

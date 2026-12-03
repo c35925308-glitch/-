@@ -69,10 +69,13 @@ function App() {
     if (paths.length) afterImport(await api.invoke<ImportResult>('videos:import', paths));
   };
 
-  const start = async (ids: number[]) => {
-    const r = await api.invoke<{ started: JobRow[]; errors: string[] }>('jobs:start', ids);
-    if (r.errors.length) say(r.errors.join('\n'));
-    else say(`${r.started.length}개 영상 제작을 시작했습니다.`);
+  const [startIds, setStartIds] = useState<number[] | null>(null);
+  const start = async (ids: number[]) => setStartIds(ids);
+  const doStart = async (ids: number[], count: number, duration: number) => {
+    setStartIds(null);
+    const r = await api.invoke<{ started: JobRow[]; errors: string[] }>('jobs:start', ids, { count, duration });
+    if (r.errors.length) say(r.errors.join('\n') + (r.started.length ? `\n(나머지 ${r.started.length}개 작업은 시작함)` : ''));
+    else say(`작업 ${r.started.length}개를 대기열에 넣었습니다 (${count > 1 ? `영상마다 ${count}편, ` : ''}${duration}초).`);
     if (r.started[0]) setJobSel(r.started[0].id);
     void reload();
   };
@@ -136,6 +139,7 @@ function App() {
           </div>
         </section>
       </main>
+      {startIds && <StartDialog ids={startIds} videos={videos} onCancel={() => setStartIds(null)} onStart={(c, d) => void doStart(startIds, c, d)} />}
       {editJob && <Editor job={editJob} onClose={() => setEditJob(null)} onStarted={(j) => { setEditJob(null); setJobSel(j.id); say('편집한 내용으로 새 버전 제작을 시작했습니다.'); void reload(); }} />}
       {settingsOpen && <Settings onClose={() => { setSettingsOpen(false); void refreshTools(); }} />}
       {toast && <div className="toast" role="status">{toast}</div>}
@@ -199,6 +203,7 @@ function VideoDetail({ v, onStart, say, reload, onRemoved }: { v: VideoRow; onSt
 }
 
 function JobCard({ j, name, sel, onSel, logs, onEdit }: { j: JobRow; name: string; sel: boolean; onSel: () => void; logs: string[] | null; onEdit: () => void }) {
+  const series = useMemo(() => { try { return (JSON.parse(j.options) as { series?: { index: number; total: number }; duration?: number }); } catch { return {}; } }, [j.options]);
   const editFrom = useMemo(() => { try { return (JSON.parse(j.options) as { edit?: { from: number } }).edit?.from ?? null; } catch { return null; } }, [j.options]);
   const [res, setRes] = useState<{ shorts: string | null; youtube: string | null; thumbnail: string | null } | null>(null);
   const logRef = useRef<HTMLDivElement>(null);
@@ -209,7 +214,7 @@ function JobCard({ j, name, sel, onSel, logs, onEdit }: { j: JobRow; name: strin
     <>
       <div className={`job ${j.status}${sel ? ' sel' : ''}`} onClick={onSel}>
         <div className="row" style={{ justifyContent: 'space-between' }}>
-          <strong style={{ fontSize: 13, wordBreak: 'break-all' }}>#{j.id} {name}{editFrom ? <span className="meta"> · 편집본(#{editFrom}에서)</span> : null}</strong>
+          <strong style={{ fontSize: 13, wordBreak: 'break-all' }}>#{j.id} {name}{editFrom ? <span className="meta"> · 편집본(#{editFrom}에서)</span> : null}{series.series ? <span className="meta"> · {series.series.index}/{series.series.total}편</span> : null}{series.duration ? <span className="meta"> · {series.duration}초</span> : null}</strong>
           <span className="meta">{JOB_STATUS_LABEL[j.status]}{j.started ? ` · ${elapsed}초` : ''}</span>
         </div>
         <div className="bar" role="progressbar" aria-valuenow={Math.round(j.progress * 100)} aria-valuemin={0} aria-valuemax={100}><i style={{ width: `${Math.round(j.progress * 100)}%` }} /></div>
@@ -224,6 +229,39 @@ function JobCard({ j, name, sel, onSel, logs, onEdit }: { j: JobRow; name: strin
       {sel && res && <div className="results">{res.shorts && <video src={res.shorts} controls />}{res.thumbnail && <img src={res.thumbnail} alt="썸네일" style={{ width: 120, borderRadius: 6 }} />}</div>}
       {sel && logs && <div className="log" ref={logRef}>{logs.join('\n') || '기록 없음'}</div>}
     </>
+  );
+}
+
+const PRESETS = [30, 45, 60, 90];
+function StartDialog({ ids, videos, onCancel, onStart }: { ids: number[]; videos: VideoRow[]; onCancel: () => void; onStart: (count: number, duration: number) => void }) {
+  const [count, setCount] = useState(1);
+  const [dur, setDur] = useState(60);
+  useEffect(() => { void api.invoke<StudioSettings>('settings:get').then((s) => setDur(s.duration)); }, []);
+  const vs = videos.filter((v) => ids.includes(v.id));
+  const short = vs.filter((v) => count > 1 && (v.duration ?? 0) < count * dur * 0.9);
+  const valid = dur >= 15 && dur <= 180;
+  return (
+    <div className="modal-bg" onClick={onCancel}>
+      <div className="modal" role="dialog" aria-label="제작 옵션" onClick={(e) => e.stopPropagation()}>
+        <h3>제작 옵션 — 영상 {vs.length}개</h3>
+        <label>완성 길이</label>
+        <div className="row">
+          {PRESETS.map((p) => <button key={p} className={'chipbtn' + (dur === p ? ' on' : '')} onClick={() => setDur(p)}>{p}초</button>)}
+          <input type="number" min={15} max={180} value={dur} onChange={(e) => setDur(Number(e.target.value))} style={{ width: 72 }} aria-label="완성 길이(초)" /> 초
+        </div>
+        <label>한 영상으로 만들 편수 (편마다 다른 장면·후킹)</label>
+        <div className="row">
+          {[1, 2, 3, 4, 5].map((n) => <button key={n} className={'chipbtn' + (count === n ? ' on' : '')} onClick={() => setCount(n)}>{n}편</button>)}
+        </div>
+        <p className="meta">{count > 1 ? `2편부터는 앞 편에서 쓴 장면을 빼고 고릅니다. 제목에 "(n편)"이 붙습니다. 총 ${vs.length * count}개 작업.` : '영상마다 1편씩 만듭니다.'}</p>
+        {!valid && <div className="err">완성 길이는 15~180초로 정해 주세요.</div>}
+        {short.map((v) => <div key={v.id} className="err">"{v.name}" ({Math.round(v.duration ?? 0)}초)은 {count}편 × {dur}초를 겹치지 않게 만들기에 짧습니다.</div>)}
+        <div className="row" style={{ marginTop: 16, justifyContent: 'flex-end' }}>
+          <button onClick={onCancel}>취소</button>
+          <button className="primary" disabled={!valid || short.length === vs.length} onClick={() => onStart(count, dur)}>제작 시작</button>
+        </div>
+      </div>
+    </div>
   );
 }
 

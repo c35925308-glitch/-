@@ -316,3 +316,19 @@ export function toEditPlan(hook: { start: number; end: number }, picked: Beat[],
   const r = (x: number) => Math.round(x * 1000) / 1000;
   return { hook: { start: r(hook.start), end: r(hook.end) }, scenes: picked.map((b, i) => ({ start: r(b.start), end: r(b.end), section: sections[i] })), texts: picked.map((b) => b.text) };
 }
+
+/** 앞 편에서 이미 쓴 구간과 많이 겹치는지 (구간 길이의 30% 넘게 겹치면 제외) */
+export function overlapsUsed(used: Array<[number, number]>, s: number, e: number): boolean {
+  const d = Math.max(0.01, e - s);
+  return used.some(([x, y]) => Math.min(e, y) - Math.max(s, x) > 0.3 * d);
+}
+
+/** 편집 구성(edit_plan.json)들 → 이미 쓴 원본 구간 목록 */
+export function usedRanges(plans: EditPlan[]): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  for (const p of plans) {
+    if (p?.hook) out.push([p.hook.start, p.hook.end]);
+    for (const s of p?.scenes ?? []) out.push([s.start, s.end]);
+  }
+  return out;
+}

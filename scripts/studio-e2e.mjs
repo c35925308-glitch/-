@@ -46,6 +46,12 @@ await page.click('text=권한 저장');
 for (let k = 0; k < 20 && (await list())[0].rights !== 'own'; k++) await page.waitForTimeout(250);
 if (shots) await page.screenshot({ path: join(shots, 'studio_1_registered.png') });
 await page.click('text=이 영상으로 자동 제작 시작');
+// 제작 옵션: 2편 × 30초
+await page.waitForSelector('[aria-label="제작 옵션"]');
+await page.click('[aria-label="제작 옵션"] >> text=30초');
+await page.click('[aria-label="제작 옵션"] >> text=2편');
+if (shots) await page.screenshot({ path: join(shots, 'studio_1b_options.png') });
+await page.click('[aria-label="제작 옵션"] >> text=제작 시작');
 /** 작업이 끝날 때까지 기다린다 */
 async function waitJob(id, label) {
   let lastStep = 0;
@@ -65,8 +71,21 @@ async function waitJob(id, label) {
     await page.waitForTimeout(1000);
   }
 }
-const firstId = (await page.evaluate(() => window.studio.invoke('jobs:list')))[0].id;
-const j1 = await waitJob(firstId, '제작');
+const listed = (await page.evaluate(() => window.studio.invoke('jobs:list'))).sort((x, y) => x.id - y.id);
+if (listed.length !== 2) fail('2편 작업이 만들어지지 않음: ' + listed.length);
+const firstId = listed[0].id;
+const j1 = await waitJob(firstId, '1편');
+const j1b = await waitJob(listed[1].id, '2편');
+{
+  const p1 = JSON.parse(readFileSync(join(j1.out_dir, 'edit_plan.json'), 'utf8'));
+  const p2 = JSON.parse(readFileSync(join(j1b.out_dir, 'edit_plan.json'), 'utf8'));
+  const r1 = [p1.hook, ...p1.scenes], r2 = [p2.hook, ...p2.scenes];
+  const ov = r2.filter((b) => r1.some((a) => Math.min(a.end, b.end) - Math.max(a.start, b.start) > 0.3 * (b.end - b.start)));
+  if (ov.length) fail(`2편이 1편 장면과 겹침: ${JSON.stringify(ov)}`); else console.log(`여러 편: 1편 구간 ${r1.length}개, 2편 구간 ${r2.length}개, 겹침 없음`);
+  const t1 = JSON.parse(readFileSync(join(j1.out_dir, 'timeline.json'), 'utf8')), t2 = JSON.parse(readFileSync(join(j1b.out_dir, 'timeline.json'), 'utf8'));
+  for (const [n, t] of [['1편', t1], ['2편', t2]]) { if (Math.abs(t.output.duration - 30) > 3) fail(`${n} 길이 ${t.output.duration}초 (목표 30초)`); else console.log(`${n} 길이 ${t.output.duration}초 (목표 30초)`); }
+  if (!readFileSync(join(j1b.out_dir, 'youtube_titles.txt'), 'utf8').includes('(2편)')) fail('2편 제목 표시 없음'); else console.log('2편 제목에 "(2편)" 표시 확인');
+}
 const tj = JSON.parse(readFileSync(join(j1.out_dir, 'timeline.json'), 'utf8'));
 const faced = tj.items.filter((x) => x.faceKeys).length;
 console.log(`세로 화면: ${tj.tools.find((t) => t.startsWith('세로 화면')) ?? '?'} (얼굴 경로가 있는 조각 ${faced}/${tj.items.length})`);
@@ -78,7 +97,7 @@ if (shots) await page.screenshot({ path: join(shots, 'studio_3_done.png') });
 // ── 편집 화면: 후킹 문구, 장면 빼기·순서 바꾸기, 내레이션 고치고 미리 듣기 → 새 버전 ──
 const plan1 = JSON.parse(readFileSync(join(j1.out_dir, 'edit_plan.json'), 'utf8'));
 console.log(`편집 전: 장면 ${plan1.scenes.length}개`);
-await page.click('.job.done >> text=편집');
+await page.click(`.job.done:has-text("#${firstId} ") >> text=편집`);
 await page.waitForSelector('.editor .scenes li');
 await page.fill('[aria-label="후킹 문구"]', '편집 시험 후킹');
 const n = plan1.scenes.length;
@@ -92,7 +111,7 @@ if (shots) await page.screenshot({ path: join(shots, 'studio_4_editor.png') });
 await page.click('text=새 버전으로 다시 만들기');
 await page.waitForSelector('.editor', { state: 'detached' });
 const j2id = (await page.evaluate(() => window.studio.invoke('jobs:list')))[0].id;
-if (j2id === firstId) fail('새 버전 작업이 만들어지지 않음');
+if (j2id === firstId || j2id === listed[1].id) fail('새 버전 작업이 만들어지지 않음');
 const j2 = await waitJob(j2id, '편집본');
 if (j2.out_dir === j1.out_dir) fail('편집본이 이전 결과 폴더를 덮어씀');
 const plan2 = JSON.parse(readFileSync(join(j2.out_dir, 'edit_plan.json'), 'utf8'));

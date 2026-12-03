@@ -9,7 +9,7 @@ import { checkAudioSync, checkSubtitleSync, checkVideo, formatQa, narrationOverl
 import { assemble, defaultFontsDir, exportHighlights, layoutFor, renderAudio, renderItem, renderThumbnail, type Framing, type Mode } from './render';
 import { findFaceModel, loadFaceDetector, trackFaces } from './face';
 import { aiScript, applyUserScript, templateMetadata, templateScript, type StoryContext } from './script';
-import { buildBeats, buildTimeline, chooseHook, scoreBeats, selectBeats, assignSections, applyEditPlan, toEditPlan, type EditPlan } from './story';
+import { buildBeats, buildTimeline, chooseHook, scoreBeats, selectBeats, assignSections, applyEditPlan, toEditPlan, overlapsUsed, usedRanges, type EditPlan } from './story';
 import { buildAss, buildSrt, collectEvents } from './subtitles';
 import { clock, wrapLines } from './text';
 import { SECTION_LABEL, type Beat, type Metadata, type SectionId, type StoryScript, type Timeline } from './types';
@@ -103,8 +103,16 @@ export async function produce(input: string, a: Args, hooks: ProduceHooks = {}):
   log(`  대사 ${an.segments.length}줄 (${an.dialogueSource}) → 고쳐 쓸 수 있는 사본: transcript.srt`);
 
   step(2, '하이라이트 선정');
-  const beats = scoreBeats(an, buildBeats(an));
-  let hook = chooseHook(an, beats);
+  // 여러 편 만들기: 앞 편에서 쓴 구간(--exclude: edit_plan.json 목록)은 고르지 않는다
+  const used = a.exclude ? usedRanges((JSON.parse(readFileSync(resolve(String(a.exclude)), 'utf8')) as string[]).filter(existsSync).map((f) => JSON.parse(readFileSync(f, 'utf8')) as EditPlan)) : [];
+  const allBeats = scoreBeats(an, buildBeats(an));
+  const beats = used.length ? allBeats.filter((b) => !overlapsUsed(used, b.start, b.end)) : allBeats;
+  if (used.length) {
+    log(`  앞 편에서 쓴 구간 ${used.length}곳 제외 → 남은 이야기 단위 ${beats.length}/${allBeats.length}개`);
+    if (!beats.length && !a.plan) throw new Error('앞 편들이 원본의 장면을 모두 써서 새로 만들 장면이 없습니다. 편수를 줄이거나 더 긴 원본을 쓰세요.');
+    if (beats.length < 3 && !a.plan) warn('앞 편과 겹치지 않는 장면이 적어 이번 편은 짧아질 수 있습니다.');
+  }
+  let hook = chooseHook(used.length ? { ...an, segments: an.segments.filter((x) => !overlapsUsed(used, x.start, x.end)) } : an, beats);
   const userPlan = a.plan ? applyEditPlan(an, JSON.parse(readFileSync(resolve(String(a.plan)), 'utf8')) as EditPlan) : null;
   if (userPlan) { hook = userPlan.hook; userPlan.notes.forEach(warn); log(`  편집 구성 적용: 후킹 + 장면 ${userPlan.picked.length}개 (${a.plan})`); }
   log(`  이야기 단위 ${beats.length}개, 후킹 대사: ${clock(hook.start)} "${hook.text}"`);
@@ -167,6 +175,13 @@ export async function produce(input: string, a: Args, hooks: ProduceHooks = {}):
   const finalCtx = ctx();
   // AI가 쓴 자료가 아니면 최종 구성과 (사용자) 후킹 문구로 다시 작성
   if (!script.source.startsWith('ollama')) meta = templateMetadata(finalCtx, script);
+  if (a.episode) {
+    const ep = String(a.episode); // 예: "2/3"
+    const [n, tot] = ep.split('/');
+    const tag = tot ? `${n}편` : ep;
+    meta = { ...meta, titles: meta.titles.map((t) => `${t} (${tag})`), bestTitle: `${meta.bestTitle} (${tag})` };
+    log(`  여러 편 중 ${ep}편`);
+  }
   if (a.credit) meta.description = meta.description.replace(/원작: \[[^\]]*\][^\n]*/, '원작: ' + String(a.credit));
   writeFileSync(join(outDir, 'edit_plan.json'), JSON.stringify({ ...toEditPlan(hook, picked, sections), '설명': '편집 화면 또는 --plan edit_plan.json 으로 장면 순서·구간·길이를 바꿔 다시 만들 수 있습니다.' }, null, 2), 'utf8');
   writeFileSync(join(outDir, 'narration_script.json'), JSON.stringify({ hookText: script.hookText, narration: script.narration, source: script.source, '설명': '문장을 고친 뒤 --script narration_script.json 으로 다시 실행하면 그대로 반영됩니다. 빈 문자열이면 그 구간 내레이션을 뺍니다.' }, null, 2), 'utf8');
