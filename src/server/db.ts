@@ -228,11 +228,11 @@ export class JarvisDB {
   deleteHistoryUpTo(id: number) { this.run('DELETE FROM history WHERE id <= ?', [id]); }
 
   // ---------- 호출어 기록 (잘못 깬 경우 / 거의 호출어였지만 인정하지 않은 경우) ----------
-  logWake(kind: 'false' | 'near', heard: string, score: number) {
+  logWake(kind: 'false' | 'near' | 'barge', heard: string, score: number) {
     this.run('INSERT INTO wake_log(kind, heard, score, ts) VALUES (?,?,?,?)', [kind, heard.slice(0, 100), score, Date.now()]);
     this.run('DELETE FROM wake_log WHERE id <= (SELECT MAX(id) FROM wake_log) - 200');
   }
-  listWakeLog(): Array<{ id: number; kind: 'false' | 'near'; heard: string; score: number; ts: number }> {
+  listWakeLog(): Array<{ id: number; kind: 'false' | 'near' | 'barge'; heard: string; score: number; ts: number }> {
     return this.all<any>('SELECT * FROM wake_log ORDER BY id DESC LIMIT 200');
   }
   deleteWakeLog(id?: number) { if (id) this.run('DELETE FROM wake_log WHERE id = ?', [id]); else this.run('DELETE FROM wake_log'); }

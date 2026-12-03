@@ -19,6 +19,8 @@ export interface VoiceSettings {
   continuousConversation: boolean;
   noiseSuppression: boolean;
   echoCancellation: boolean;
+  /** 자비스가 말하는 중 "자비스, 그만"으로 끊기: 이어폰일 때만(기본) / 항상 / 끔 */
+  bargeIn: 'earphones' | 'always' | 'off';
   autoSave: boolean;
   /** 사용자 동의가 있을 때만 음성 녹음 파일을 저장 */
   saveRecordingsConsent: boolean;
@@ -132,6 +134,7 @@ export const DEFAULT_SETTINGS: AllSettings = {
     continuousConversation: true,
     noiseSuppression: true,
     echoCancellation: true,
+    bargeIn: 'earphones',
     autoSave: true,
     saveRecordingsConsent: false,
     greeting: '네, 자비스입니다. 무엇을 도와드릴까요?',
@@ -179,6 +182,7 @@ export function mergeSection<K extends SettingsSection>(section: K, current: All
   const def = DEFAULT_SETTINGS[section] as any;
   for (const key of Object.keys(merged)) if (!(key in def)) delete merged[key];
   if (section === 'voice') {
+    if (!['earphones', 'always', 'off'].includes(merged.bargeIn)) merged.bargeIn = def.bargeIn;
     merged.speed = clamp(merged.speed, 0.5, 2, def.speed);
     merged.pauseSeconds = clamp(merged.pauseSeconds, 1, 30, def.pauseSeconds);
     merged.volume = clamp(merged.volume, 0, 1, def.volume);
