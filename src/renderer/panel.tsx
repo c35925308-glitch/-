@@ -5,12 +5,15 @@ import './ui/styles.css';
 import { JarvisApi } from './engine/api';
 import { JarvisEngine } from './engine/conversation';
 import { mountLogo, LOGO_CSS } from './ui/logo-widget';
+import { CheckHelper, measureMicLevel } from './ui/check-helper';
+import { SetupWizard } from './ui/setup-wizard';
+import { WeatherCard } from './ui/weather-card';
 import { DEFAULT_SETTINGS, type AllSettings, type VoiceSettings } from '../shared/settings';
 import { GUIDE_TEXT } from '../shared/a11y';
 import type { DictEntry } from '../shared/korean';
 import {
-  useToast, Modal, VoiceControls, ClearHistoryDialog, DataDialog, ThemeControls, DictionaryDialog, RecognitionTestDialog, EnrollDialog,
-  PronunciationTuneDialog, HistoryView, TextAsk, Slider, Toggle, Seg, ModelPanel, AssistantCard, MemoryCard, useA11yTheme,
+  useToast, Modal, VoiceControls, ClearHistoryDialog, DataDialog, UpdateCard, WakeWordDialog, ThemeControls, DictionaryDialog, RecognitionTestDialog, EnrollDialog,
+  PronunciationTuneDialog, HistoryView, TextAsk, Slider, Toggle, Seg, ModelPanel, AssistantCard, RingBanner, MemoryCard, useA11yTheme,
 } from './ui/components';
 
 const desk = window.jarvisDesktop;
@@ -18,12 +21,12 @@ const css = document.createElement('style');
 css.textContent = LOGO_CSS;
 document.head.appendChild(css);
 
-type Dialog = null | 'dict' | 'test' | 'enroll' | 'tune' | 'qr' | 'reset' | 'devices' | 'clear' | 'data';
+type Dialog = null | 'wake' | 'dict' | 'test' | 'enroll' | 'tune' | 'qr' | 'reset' | 'devices' | 'clear' | 'data' | 'status' | 'check' | 'setup';
 
 function App() {
   const api = useMemo(() => new JarvisApi(), []);
   // 테스트/미리듣기 전용 엔진 (호출어 대기 없음)
-  const engine = useMemo(() => { const e = new JarvisEngine(api); e.wakeWordEnabled = false; e.conversationEnabled = false; return e; }, [api]);
+  const engine = useMemo(() => { const e = new JarvisEngine(api); e.wakeWordEnabled = false; e.conversationEnabled = false; e.pcMic = true; return e; }, [api]);
   const [s, setS] = useState<AllSettings>(DEFAULT_SETTINGS);
   const [dict, setDict] = useState<DictEntry[]>([]);
   const [history, setHistory] = useState<any[]>([]);
@@ -43,6 +46,9 @@ function App() {
   const [memos, setMemos] = useState<any[]>([]);
   const [memories, setMemories] = useState<any[]>([]);
   const toast = useToast();
+  // 울리는 알람: "5분 뒤 다시" / "그만" 버튼 (1분 뒤 자동으로 닫힘)
+  const [ring, setRing] = useState<{ reminder: any; missed: boolean } | null>(null);
+  useEffect(() => { if (!ring) return; const t = setTimeout(() => setRing(null), 60000); return () => clearTimeout(t); }, [ring]);
   const logoRef = React.useRef<HTMLDivElement>(null);
   const logo = React.useRef<ReturnType<typeof mountLogo>>();
 
@@ -54,12 +60,13 @@ function App() {
       if (m.type === 'sync' && m.history) setHistory(m.history);
       if (m.type === 'reminders') setReminders(m.reminders);
       if (m.type === 'memos') setMemos(m.memos);
-      if (m.type === 'reminder') toast.show((m.missed ? '놓친 알림: ' : '⏰ 알림: ') + m.reminder.label);
+      if (m.type === 'reminder') { toast.show((m.missed ? '놓친 알림: ' : '⏰ 알림: ') + m.reminder.label); setRing({ reminder: m.reminder, missed: !!m.missed }); }
       if (m.type === 'hello') { setS(m.settings); setDict(m.dictionary); setHistory(m.history); setDevices(m.devices); engine.applySettings(m.settings); }
       if (m.type === 'settings' || m.type === 'sync') { setS(m.settings); engine.applySettings(m.settings); if (m.dictionary) setDict(m.dictionary); }
       if (m.type === 'dictionary') setDict(m.dictionary);
       if (m.type === 'history') setHistory((h) => [...h.slice(-199), m.row]);
       if (m.type === 'history-cleared') setHistory([]);
+      if (m.type === 'notice') { toast.show((m.level === 'warn' ? '⚠ ' : '✔ ') + m.message); api.health().then(setHealth).catch(() => {}); }
       if (m.type === 'devices') setDevices(m.devices);
       if (m.type === 'clients') setOnlineDevices(m.devices ?? []);
       if (m.type === 'state' && m.from === 'desktop') setEngineState({ state: m.state, label: m.state });
@@ -88,6 +95,14 @@ function App() {
     try { const n = await api.saveSettings({ [section]: patch } as any); setS(n); engine.applySettings(n); } catch (e: any) { toast.show(e.message); }
   };
   const cmd = (c: string, args?: any) => api.command(c, args).catch((e) => toast.show(e.message));
+  // 처음 실행이면 시작 마법사를 자동으로 엶 (PC 앱에서만 켜짐. "나중에"를 누르면 다음 실행까지 안 엶)
+  useEffect(() => { api.setup().then((w) => { if (w.autoOpen) setDialog((d) => d ?? 'setup'); }).catch(() => {}); }, [api]);
+  // 시작 마법사가 마이크를 쓰는 동안만 위젯 마이크를 잠시 끔
+  const setupPaused = React.useRef(false);
+  const pauseOverlay = (pause: boolean) => {
+    if (pause && !setupPaused.current && micOn) { setupPaused.current = true; cmd('mic-off'); }
+    if (!pause && setupPaused.current) { setupPaused.current = false; cmd('mic-on'); }
+  };
   const sys = async (channel: string, payload?: any, okMsg?: string) => {
     if (!desk) return toast.show('Windows 앱에서만 가능한 기능입니다');
     try { const r = await desk.invoke(channel, payload); if (r?.message) toast.show(r.message); else if (okMsg) toast.show(okMsg); return r; } catch (e: any) { toast.show(e.message); }
@@ -118,6 +133,9 @@ function App() {
             {st(health?.ai?.ok, health?.ai?.ok ? `AI: ${health.ai.model}` : 'AI 꺼짐', health?.ai?.detail)}
             {st(health?.stt?.ok, health?.stt?.ok ? '음성 인식 준비' : '음성 인식 없음', health?.stt?.detail)}
             {st(health?.tts?.ok, health?.tts?.ok ? (health.tts.maleKorean ? '한국어 남성 음성' : '한국어 음성(중저음 변환)') : '음성 합성: 브라우저', health?.tts?.detail)}
+            <button className="chip" onClick={() => setDialog('status')} aria-label="상태 자세히 보기">📊 상태</button>
+            <button className="chip" onClick={() => setDialog('check')}>🩺 점검 도우미</button>
+            <button className="chip" onClick={() => setDialog('setup')}>🧭 시작 마법사</button>
             {st(onlineDevices.length > 0 ? true : undefined, onlineDevices.length ? `iPhone 연결: ${onlineDevices.join(', ')}` : `등록 iPhone ${devices.length}대`)}
           </div>
         </div>
@@ -158,10 +176,13 @@ function App() {
         <AssistantCard api={api} reminders={reminders} memos={memos} toast={toast.show} desktop={!!desk} />
       </div>
 
+      <WeatherCard api={api} toast={toast.show} />
+
       <div className="card">
         <h2>내 목소리 맞춤</h2>
         <div className="grid">
           <button className="big" onClick={() => withOverlayMicPaused('enroll')}>🧑 내 목소리 등록</button>
+          <button className="big" onClick={() => withOverlayMicPaused('wake')}>📣 호출어</button>
           <button className="big" onClick={() => { setTuneWord(''); setDialog('tune'); }}>🗣 개인 발음 맞춤</button>
           <button className="big" onClick={() => withOverlayMicPaused('test')}>🧪 음성 인식 테스트</button>
           <button className="big" onClick={() => setDialog('dict')}>📖 발음 사전 ({dict.length})</button>
@@ -227,7 +248,11 @@ function App() {
             {[...new Set([s.ai.model, ...(health?.ai?.models ?? [])])].map((m) => <option key={m} value={m}>{m}</option>)}
           </select>
         </div>
+        <Slider label="답변 길이 (최대 문장)" value={s.ai.maxSentences} min={1} max={6} step={1} format={(x) => x + '문장'} onChange={(x) => save('ai', { maxSentences: x })} />
+        <Toggle label="답이 늦으면 &quot;잠시만요&quot; 먼저 말하기" value={s.ai.waitPhraseMs > 0} onChange={(x) => save('ai', { waitPhraseMs: x ? 1500 : 0 })} hint="첫 문장이 1.5초보다 늦을 때만" />
       </div>
+
+      <UpdateCard api={api} toast={toast.show} invoke={desk ? (ch) => desk.invoke(ch) : undefined} />
 
       <div className="card">
         <div className="row" style={{ justifyContent: 'space-between', marginTop: 0 }}>
@@ -237,9 +262,28 @@ function App() {
         <HistoryView items={history} />
       </div>
 
+      {dialog === 'setup' && (
+        <Modal title="시작 마법사" onClose={() => setDialog(null)}>
+          <SetupWizard api={api} engine={engine} settings={s} save={save} toast={toast.show} onClose={() => setDialog(null)} pauseOverlay={pauseOverlay}
+            openSettings={desk ? (w) => desk.invoke('desktop:open-settings', w).then((r: any) => r?.message && toast.show(r.message), (e: any) => toast.show(e.message)) : undefined} />
+        </Modal>
+      )}
+      {dialog === 'check' && (
+        <Modal title="점검 도우미" onClose={() => setDialog(null)}>
+          <CheckHelper api={api} device="pc" toast={toast.show} measureMic={async () => {
+            // 오른쪽 아래 자비스(호출어 대기)의 마이크는 3초 동안만 잠시 끄고 이 화면에서 잰 뒤 다시 켬
+            const resume = micOn;
+            if (resume) await cmd('mic-off');
+            try { await engine.micOn(); return await measureMicLevel(() => engine.getLevels().mic); }
+            finally { engine.micOff(); if (resume) cmd('mic-on'); }
+          }} />
+        </Modal>
+      )}
+      {dialog === 'status' && <Modal title="상태" onClose={() => setDialog(null)}><StatusView api={api} /></Modal>}
       {dialog === 'dict' && <DictionaryDialog api={api} dictionary={dict} onClose={() => setDialog(null)} toast={toast.show} />}
       {dialog === 'test' && <RecognitionTestDialog engine={engine} onClose={closeDialog} onFix={(w) => { closeDialog(); setTuneWord(w); setDialog('tune'); }} />}
       {dialog === 'enroll' && <EnrollDialog engine={engine} api={api} onClose={closeDialog} toast={toast.show} />}
+      {dialog === 'wake' && <WakeWordDialog engine={engine} api={api} settings={s} onClose={closeDialog} toast={toast.show} />}
       {dialog === 'tune' && <PronunciationTuneDialog api={api} initial={tuneWord} onClose={() => setDialog(null)} toast={toast.show} />}
       {dialog === 'qr' && pair && (
         <Modal title="iPhone 연결" onClose={() => setDialog(null)}>
@@ -275,9 +319,41 @@ function App() {
       )}
       {dialog === 'clear' && <ClearHistoryDialog api={api} count={history.length} desktop onClose={() => setDialog(null)} toast={toast.show} />}
       {dialog === 'data' && <DataDialog api={api} onClose={() => setDialog(null)} toast={toast.show} />}
+      <RingBanner ring={ring} api={api} toast={toast.show} onDone={() => setRing(null)} />
       {toast.node}
     </div>
   );
 }
 
 createRoot(document.getElementById('root')!).render(<App />);
+
+/** 오래 켜 두기 상태: 켜진 시간, 메모리, 엔진 재시작·멈춤 횟수, 최근 알림 (5초마다 새로 고침) */
+function StatusView({ api }: { api: JarvisApi }) {
+  const [h, setH] = useState<any>(null);
+  useEffect(() => {
+    const load = () => api.health().then(setH).catch(() => setH(null));
+    load();
+    const t = setInterval(load, 5000);
+    return () => clearInterval(t);
+  }, []);
+  const r = h?.runtime;
+  if (!r) return <div>상태를 불러오는 중…</div>;
+  const up = r.uptimeSec, d = Math.floor(up / 86400), hh = Math.floor((up % 86400) / 3600), mm = Math.floor((up % 3600) / 60);
+  const eng = (e: any) => `${e.running ? '켜짐' : '꺼짐'} · 다시 켬 ${e.restarts}번 · 갑자기 멈춤 ${e.crashes}번 · 시간 초과 ${e.timeouts}번`;
+  const rows: Array<[string, string]> = [
+    ['켜진 시간', (d ? d + '일 ' : '') + hh + '시간 ' + mm + '분'],
+    ['서버 메모리', `${r.memoryMB.rss} MB (힙 ${r.memoryMB.heap} MB)`],
+    ['음성 인식 엔진', eng(r.stt)],
+    ['호출어 엔진', eng(r.wake)],
+    ['AI 엔진', (h.ai?.ok ? '연결됨' : '꺼짐') + ` · 꺼진 횟수 ${r.aiDowns}번`],
+    ['음성 캐시', `${r.ttsCache.entries}개 · ${(r.ttsCache.bytes / 1048576).toFixed(1)} MB`],
+    ['연결된 화면', r.clients + '개'],
+  ];
+  return (
+    <div>
+      <table className="status-table"><tbody>{rows.map(([k, v]) => <tr key={k}><th scope="row">{k}</th><td>{v}</td></tr>)}</tbody></table>
+      <h3 style={{ marginTop: 12 }}>최근 알림</h3>
+      {r.notices.length ? <ul>{r.notices.slice().reverse().map((n: any) => <li key={n.at + n.message}>{new Date(n.at).toLocaleTimeString()} · {n.message}</li>)}</ul> : <div style={{ opacity: 0.7 }}>없음</div>}
+    </div>
+  );
+}

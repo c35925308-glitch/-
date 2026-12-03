@@ -66,6 +66,10 @@ export function chooseVoice(voices: VoiceInfo[], engine: string, voiceName = '')
 export class TtsEngine {
   private voicesCache: VoiceInfo[] | null = null;
   private cache = new Map<string, Uint8Array>();
+  private cacheBytes = 0;
+  /** 음성 캐시 상한: 64개 그리고 20MB (긴 답변 30초 ≈ 1.4MB라 개수만 제한하면 최대 약 90MB) */
+  static CACHE_MAX_BYTES = 20 * 1024 * 1024;
+  get cacheSize() { return { entries: this.cache.size, bytes: this.cacheBytes }; }
   constructor(private platform = process.platform) {}
 
   async listVoices(): Promise<VoiceInfo[]> {
@@ -148,8 +152,14 @@ export class TtsEngine {
     }
     const shifted = psola ? pitchShiftPsola(pcm, factor, 24000) : pitchShiftByResample(pcm, factor, 24000);
     const wav = encodeWav(shifted);
-    if (this.cache.size > 64) this.cache.delete(this.cache.keys().next().value!);
     this.cache.set(key, wav);
+    this.cacheBytes += wav.length;
+    // 오래된 것부터 지움 (개수·크기 상한)
+    while (this.cache.size > 64 || this.cacheBytes > TtsEngine.CACHE_MAX_BYTES) {
+      const [k, v] = this.cache.entries().next().value!;
+      this.cache.delete(k);
+      this.cacheBytes -= v.length;
+    }
     return { wav, engine, voiceName: chosen?.name ?? '' };
   }
 }

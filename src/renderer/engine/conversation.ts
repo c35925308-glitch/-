@@ -7,7 +7,9 @@ import { detectRepeatMisrecognition, isSelfEcho, parseYesNo, splitSentences } fr
 import { parseCommand, type ParsedCommand } from '../../shared/commands';
 import { GUIDE_TEXT, parseSettingCommand } from '../../shared/a11y';
 import { detectPersonalFact, findMemory, parseMemoryIntent, type MemoryIntent } from '../../shared/memory';
-import { ALLOWED_APPS, josa, answerTimeIntent, formatDurationKo, formatTimeKo, parseAssistantIntent, type AssistantIntent } from '../../shared/assistant';
+import { bargeActive, decideBarge, isHeadphoneLabel } from '../../shared/barge';
+import { answerSchedule, describeRepeat, parseAlarmResponse } from '../../shared/reminders';
+import { ALLOWED_APPS, josa, answerTimeIntent, answerCalc, formatDurationKo, formatTimeKo, parseAssistantIntent, type AssistantIntent } from '../../shared/assistant';
 import { DEFAULT_SETTINGS, sensitivityRatio, type AllSettings } from '../../shared/settings';
 
 export type JarvisState = 'off' | 'standby' | 'waking' | 'listening' | 'thinking' | 'speaking' | 'stopped';
@@ -30,6 +32,9 @@ const WAKE_PREFIX_SEC = 2.5;
 /** 자비스가 말하는 중이거나 말이 끝난 뒤 이 시간 안에 "시작된" 비슷한 말만 자비스 자신의 메아리로 본다 */
 const ECHO_WINDOW_MS = 1200;
 
+/** 답이 늦을 때 먼저 하는 짧은 말 */
+export const WAIT_PHRASE = '네, 잠시만요.';
+
 export class JarvisEngine {
   api: JarvisApi;
   audio = new AudioHub();
@@ -51,6 +56,9 @@ export class JarvisEngine {
   private lastHeard: { text: string; ts: number } | null = null;
   /** "메모장을 열까요?"처럼 실행 전에 확인이 필요한 일 */
   private pendingAction: { run: () => Promise<void>; ts: number } | null = null;
+  /** 방금 울린 알람: 1분 안에 "5분 뒤에 다시" / "그만"이라고 하면 처리 */
+  private ringing: { id: number; label: string; repeat: string; ts: number } | null = null;
+  private ringTimer: number | null = null;
   /** "혹시 ○○라고 하셨나요?" 확인 대기 */
   private pendingConfirm: { text: string; pairs: Array<{ heard: string; intended: string }>; ts: number } | null = null;
   private chatAbort: AbortController | null = null;
@@ -75,6 +83,45 @@ export class JarvisEngine {
   constructor(api: JarvisApi) {
     this.api = api;
     this.audio.onFrame = (f) => this.onFrame(f);
+    // 이어폰을 꽂거나 빼면 끼어들기 여부가 바뀜
+    try { navigator.mediaDevices?.addEventListener?.('devicechange', () => { this.detectOutput(); }); } catch { /* */ }
+  }
+
+  // ---------------- 말하는 중 끼어들기 ----------------
+  /** 지금 소리가 나가는 장치 이름과 이어폰·헤드셋 여부 (이름을 모르면 스피커로 봄) */
+  outputLabel = '';
+  headphones = false;
+  private bargeBusy = false;
+  async detectOutput() {
+    try {
+      const outs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audiooutput');
+      const def = outs.find((d) => d.deviceId === 'default') ?? outs[0];
+      this.outputLabel = def?.label ?? '';
+      this.headphones = isHeadphoneLabel(this.outputLabel);
+      this.emit('output', { label: this.outputLabel, headphones: this.headphones });
+    } catch { /* 장치 목록을 못 읽으면 스피커로 봄 */ }
+  }
+  bargeEnabled() { return bargeActive(this.settings.voice.bargeIn ?? 'earphones', this.headphones); }
+  /** 말하는 중 들린 말: 알아들은 뒤 메아리면 무시, 호출어가 있으면 끊고 새 질문 */
+  private async checkBarge(audio: Float32Array, at: number) {
+    if (this.bargeBusy || audio.length < 16000 * 0.4) return;
+    this.bargeBusy = true;
+    try {
+      const r = await this.api.stt(this.toWav(audio), 'wake-test');
+      const d = decideBarge(r, this.echoCandidates(at));
+      if (d.action === 'echo') { this.emit('ignored', { text: r.text, reason: '자비스 자신의 음성' }); return; }
+      if (d.action === 'ignore') return;
+      // 알아듣는 사이에 이미 다 말했으면 끊을 것이 없음 (말하는 동안 들린 소리라 메아리일 수 있어 명령으로도 쓰지 않음)
+      if (this.state !== 'speaking') return;
+      this.generation++;
+      this.cancelThinking();
+      this.interruptSpeech();
+      this.setState('listening');
+      this.emit('barge', { heard: r.text, rest: d.rest });
+      this.api.logBarge(r.raw || r.text).catch(() => {});
+      if (d.rest) await this.handleUtterance(d.rest);
+      else this.startIdle();
+    } catch { /* 인식 실패: 그대로 계속 말함 */ } finally { this.bargeBusy = false; }
   }
 
   on(evt: string, cb: Listener) { if (!this.listeners.has(evt)) this.listeners.set(evt, new Set()); this.listeners.get(evt)!.add(cb); return () => this.listeners.get(evt)!.delete(cb); }
@@ -83,12 +130,26 @@ export class JarvisEngine {
   private setState(s: JarvisState, text?: string) {
     if (this.state === s && !text) return;
     this.state = s;
-    this.emit('state', { state: s, label: STATE_LABEL[s], text });
+    this.emit('state', { state: s, label: this.stateLabel(s), text });
     this.applyVad();
   }
 
+  /** 지금 호출어 (첫 번째) */
+  get wakeWord(): string { return this.settings?.voice?.wakeWords?.[0] || '자비스'; }
+  /** 상태 글: 대기 중에는 지금 호출어를 알려 줌 */
+  stateLabel(s: JarvisState): string { return s === 'standby' ? `대기 중 · "${this.wakeWord}"${josa(this.wakeWord, '이라고', '라고').slice(this.wakeWord.length)} 불러주세요` : STATE_LABEL[s]; }
+
+  /** PC 화면(제어판·위젯)이면 true: 설정에서 고른 PC 마이크를 씀 (iPhone은 자기 기본 마이크) */
+  pcMic = false;
+
   applySettings(s: AllSettings) {
+    const prevMic = this.settings?.desktop?.micDeviceId;
     this.settings = s;
+    // 마이크를 바꾸면 켜져 있던 마이크를 새 장치로 다시 엶
+    if (this.pcMic && this.audio.micOn && prevMic !== undefined && prevMic !== s.desktop?.micDeviceId) {
+      this.audio.stopMic();
+      this.micOn().catch((e) => this.reportError(e));
+    }
     this.audio.setVolume(s.voice.volume);
     this.applyVad();
   }
@@ -104,8 +165,9 @@ export class JarvisEngine {
       this.ep.setOptions({ ratio, pauseSeconds: 0.8, quickSilenceMs: 999999, maxUtteranceSec: 6, minSpeechMs: 200 });
       this.ep.thresholdBoost = 1;
     } else if (this.state === 'speaking') {
-      // 자비스 음성이 마이크로 들어와도 오인식하지 않도록 임계값을 높임 (사용자가 크게 말하면 말을 끊을 수 있음)
-      this.ep.setOptions({ ratio, pauseSeconds: v.pauseSeconds, quickSilenceMs: quick, maxUtteranceSec: 60, minSpeechMs: 380 });
+      // 자비스 음성이 마이크로 들어와도 오인식하지 않도록 임계값을 높임.
+      // 끼어들기("자비스, 그만")는 짧으므로 0.8초만 조용하면 끝난 것으로 보고 바로 알아듣는다 (10초 대기 없이)
+      this.ep.setOptions({ ratio, pauseSeconds: 0.8, quickSilenceMs: 999999, maxUtteranceSec: 8, minSpeechMs: 380 });
       this.ep.thresholdBoost = v.echoCancellation ? 2.5 : 4;
     } else {
       this.ep.setOptions({ ratio, pauseSeconds: v.pauseSeconds, quickSilenceMs: quick, maxUtteranceSec: 60, minSpeechMs: 220 });
@@ -116,11 +178,26 @@ export class JarvisEngine {
   // ---------------- 마이크 ----------------
   async micOn() {
     if (this.state === 'stopped') this.state = 'off';
-    await this.audio.startMic({ echoCancellation: this.settings.voice.echoCancellation, noiseSuppression: this.settings.voice.noiseSuppression });
+    await this.audio.startMic({ echoCancellation: this.settings.voice.echoCancellation, noiseSuppression: this.settings.voice.noiseSuppression, deviceId: this.pcMic ? this.settings.desktop?.micDeviceId || undefined : undefined });
+    void this.detectOutput(); // 마이크 권한을 받은 뒤라 장치 이름을 읽을 수 있음
     this.ep.reset();
     if (this.state === 'off') this.setState(this.wakeWordEnabled ? 'standby' : 'listening');
     this.emit('mic', true);
   }
+  /**
+   * 절전·화면 잠금·화면 꺼짐에서 돌아왔을 때: 마이크를 다시 열고(장치가 바뀌거나 끊겼을 수 있음),
+   * 서버에 음성 인식 엔진이 살아 있는지 확인을 부탁한다. 마이크가 꺼져 있었으면 켜지 않는다.
+   */
+  async resumeAfterSleep() {
+    const wasOn = this.audio.micOn;
+    this.emit('resume', { wasOn });
+    if (wasOn) {
+      this.micOff();
+      await this.micOn();
+    }
+    await this.api.resume().catch(() => {});
+  }
+
   micOff() {
     this.audio.stopMic();
     this.ep.reset();
@@ -145,12 +222,15 @@ export class JarvisEngine {
       this.lastSpeechStartAt = Date.now();
       this.clearIdle();
       this.checkpointSeq++;
-      if (st === 'speaking') {
-        // 사용자가 말하면 자비스 음성 중단 (말 끊기): 남은 문장과 생성 중인 답변까지 취소
+      if (st === 'speaking' && this.greeting) {
+        // 짧은 인사 중에 사용자가 이어서 말함 → 인사를 멈추고 그 말을 듣는다
         this.generation++;
-        this.cancelThinking();
         this.interruptSpeech();
         this.setState('listening');
+      } else if (st === 'speaking') {
+        // 답변 중: 소리 크기만으로는 끊지 않음 (스피커로 나간 자기 목소리에 끊기던 문제). 말이 끝나면 알아듣고 판단 (checkBarge)
+        if (this.bargeEnabled()) this.emit('user-speaking', true);
+        return;
       } else if (st === 'thinking') {
         this.cancelThinking();
         this.setState('listening');
@@ -179,6 +259,14 @@ export class JarvisEngine {
     }
     if (e.type === 'end') {
       this.emit('user-speaking', false);
+      if (st === 'speaking' && this.greeting) {
+        // 인사 중에 끝난 말 = "자비스" 뒤에 이어서 한 질문 → 인사를 멈추고 그 말을 처리
+        this.generation++;
+        this.interruptSpeech();
+        this.setState('listening');
+        return void this.recognizeAndHandle(e.audio);
+      }
+      if (st === 'speaking') { if (this.bargeEnabled()) void this.checkBarge(e.audio, this.lastSpeechStartAt ?? Date.now()); return; }
       this.checkpointSeq++;
       // "자비스" 확인 중이거나 등장 중에 이어서 한 말은 버리지 않고 보관했다가 바로 처리
       if ((st === 'standby' && this.sttBusy) || st === 'waking') { this.queuedAudio = e.audio; return; }
@@ -254,10 +342,13 @@ export class JarvisEngine {
       this.setState('listening');
       return this.recognizeAndHandle(queued);
     }
-    await this.speak(this.settings.voice.greeting);
-    this.setState('listening');
+    // 인사("네, 말씀하세요") 중에는 사용자가 바로 이어 말하는 것이 자연스러움 → 말소리가 나면 인사를 끊고 듣는다 (끼어들기 설정과 무관)
+    this.greeting = true;
+    try { await this.speak(this.settings.voice.greeting); } finally { this.greeting = false; }
+    if (this.state === 'speaking') this.setState('listening');
     this.startIdle();
   }
+  private greeting = false;
 
   standby(spoken = true) {
     this.generation++;
@@ -314,6 +405,12 @@ export class JarvisEngine {
       this.setState('listening');
       this.startIdle();
       return;
+    }
+    // 알람이 울린 직후: "5분 뒤에 다시", "그만" (1분 안)
+    const ring = this.ringing;
+    if (ring && Date.now() - ring.ts < 60000) {
+      const ar = parseAlarmResponse(text);
+      if (ar) { this.ringing = null; return this.answerAlarm(ring, ar).catch((e) => { this.reportError(e); return this.reply('처리하지 못했습니다.'); }); }
     }
     // "메모장을 열까요?" 같은 확인에 대한 대답 (30초 안)
     const pa = this.pendingAction;
@@ -405,9 +502,13 @@ export class JarvisEngine {
     const ac = new AbortController();
     this.chatAbort = ac;
     let first = true;
+    // 첫 문장이 늦으면 "잠시만요"를 먼저 말한다 (설정: ai.waitPhraseMs, 0이면 끔)
+    const waitMs = this.settings.ai?.waitPhraseMs ?? 0;
+    const waitTimer = waitMs > 0 ? setTimeout(() => { if (first && gen === this.generation) { this.emit('wait-phrase', WAIT_PHRASE); this.enqueueSpeech(WAIT_PHRASE, gen); } }, waitMs) : null;
     try {
       const reply = await this.api.chat(text, (sentence) => {
         if (gen !== this.generation) return;
+        if (first && waitTimer) clearTimeout(waitTimer);
         this.emit('reply-sentence', sentence);
         // 첫 문장이 오자마자 말하기 시작 (빠른 응답)
         this.enqueueSpeech(sentence, gen);
@@ -428,6 +529,7 @@ export class JarvisEngine {
       this.setState('listening');
       this.startIdle();
     } finally {
+      if (waitTimer) clearTimeout(waitTimer);
       if (this.chatAbort === ac) this.chatAbort = null;
     }
   }
@@ -441,7 +543,13 @@ export class JarvisEngine {
     switch (cmd.intent) {
       case 'emergency_stop': this.api.emergencyStop().catch(() => {}); return this.emergencyStop();
       case 'stop_speaking': this.interruptSpeech(); this.setState('listening'); this.startIdle(); return;
-      case 'standby': await this.speak('네, 대기하겠습니다. 필요하시면 자비스라고 불러주세요.'); return this.standby();
+      case 'false_wake': {
+        const r = await this.api.reportFalseWake().catch(() => ({ logged: false }));
+        this.emit('false-wake', r);
+        await this.speak(r.logged ? '알겠습니다. 잘못 들은 것으로 기록해 두었습니다. 제어판 호출어 설정에서 고칠 수 있습니다.' : '알겠습니다. 다시 대기하겠습니다.');
+        return this.standby();
+      }
+      case 'standby': await this.speak(`네, 대기하겠습니다. 필요하시면 ${this.wakeWord}${josa(this.wakeWord, '이라고', '라고').slice(this.wakeWord.length)} 불러주세요.`); return this.standby();
       case 'repeat': return say(this.lastReply || '아직 드린 말씀이 없습니다.');
       case 'explain_easier': return this.ask(this.lastUserText || text, 'easier');
       case 'hologram_show': case 'hologram_hide': case 'fullscreen': case 'small':
@@ -484,13 +592,20 @@ export class JarvisEngine {
     this.emit('assistant', i);
     const timeAnswer = answerTimeIntent(i);
     if (timeAnswer) return this.reply(timeAnswer);
+    if (i.kind === 'calc') return this.reply(answerCalc(i));
     switch (i.kind) {
       case 'timer': {
         await this.api.addReminder({ kind: 'timer', label: i.label, ms: i.ms });
         return this.reply(`${formatDurationKo(i.ms)} 뒤에 ${i.label === '타이머' ? '알려드리겠습니다.' : `"${i.label}" 알림을 드리겠습니다.`}`);
       }
       case 'alarm': {
-        await this.api.addReminder({ kind: 'alarm', label: i.label, due: i.at });
+        await this.api.addReminder({ kind: 'alarm', label: i.label, due: i.at, repeat: i.repeat || undefined });
+        if (i.repeat) {
+          const next = new Date(i.at);
+          const days = Math.round((new Date(i.at).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86400000);
+          const nextWord = days === 0 ? '오늘' : days === 1 ? '내일' : `${next.getMonth() + 1}월 ${next.getDate()}일`;
+          return this.reply(`${describeRepeat(i.repeat)} ${formatTimeKo(next)}에 "${i.label}" 알람을 맞췄습니다. 처음 울리는 때는 ${nextWord} ${formatTimeKo(next)}입니다.`);
+        }
         const days = Math.round((new Date(i.at).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86400000);
         const dayWord = days === 0 ? '오늘' : days === 1 ? '내일' : days === 2 ? '모레' : `${new Date(i.at).getMonth() + 1}월 ${new Date(i.at).getDate()}일`;
         return this.reply(`${dayWord} ${formatTimeKo(new Date(i.at))}에 "${i.label}" 알림을 맞췄습니다.`);
@@ -509,10 +624,13 @@ export class JarvisEngine {
         if (!memos.length) return this.reply('지울 메모가 없습니다.');
         return this.confirmThen(`메모 ${memos.length}개를 모두 지울까요?`, async () => { await this.api.clearMemos(); await this.reply('메모를 모두 지웠습니다.'); });
       }
+      case 'unsupported':
+        return this.reply(i.message);
       case 'reminder_list': {
+        if (i.dayOffset !== undefined) return this.reply(answerSchedule(await this.api.reminders(), i.dayOffset));
         const rs = await this.api.reminders();
         if (!rs.length) return this.reply('예약된 알림이 없습니다.');
-        const list = rs.slice(0, 8).map((r: any) => `${formatTimeKo(new Date(r.due))} ${r.label}.`).join(' ');
+        const list = rs.slice(0, 8).map((r: any) => `${r.repeat ? describeRepeat(r.repeat) + ' ' : ''}${formatTimeKo(new Date(r.due))} ${r.label}.`).join(' ');
         return this.reply(`알림이 ${rs.length}개 있습니다. ${list}`);
       }
       case 'reminder_clear': {
@@ -552,9 +670,24 @@ export class JarvisEngine {
     }
   }
 
-  /** 알람/타이머 알림: 알림음 → 홀로그램 등장 → 음성 → 원래 상태로 */
-  async announce(r: { label: string; kind: string; due: number }, missed = false) {
+  /** 울린 알람에 대한 대답: 다시 알림 / 끄기 */
+  private async answerAlarm(ring: { id: number; label: string; repeat: string }, ar: NonNullable<ReturnType<typeof parseAlarmResponse>>) {
+    if (ar.kind === 'snooze') {
+      await this.api.snoozeReminder(ring.id, ar.minutes);
+      return this.reply(`${ar.minutes}분 뒤에 다시 알려 드리겠습니다.`);
+    }
+    if (ring.repeat) {
+      const next = (await this.api.reminders()).find((x: any) => x.id === ring.id);
+      if (next) return this.reply(`알람을 껐습니다. 다음 알람은 ${answerNext(next.due)}입니다.`);
+    }
+    return this.reply('알람을 껐습니다.');
+  }
+
+  /** 알람/타이머 알림: 알림음 → 홀로그램 등장 → 음성 → 1분 동안 "다시"/"그만"을 들음 → 원래 상태로 */
+  async announce(r: { id?: number; label: string; kind: string; due: number; repeat?: string }, missed = false) {
     this.emit('reminder', { reminder: r, missed });
+    // 알리는 동안에도 "그만" / "5분 뒤에 다시"를 받을 수 있게 바로 기억
+    if (r.id !== undefined) this.ringing = { id: r.id, label: r.label, repeat: r.repeat ?? '', ts: Date.now() };
     if (this.state === 'stopped') return; // 긴급 정지 중에는 소리를 내지 않음 (화면 표시만)
     const prev = this.state;
     this.generation++;
@@ -563,6 +696,16 @@ export class JarvisEngine {
     this.emit('wake');
     await this.audio.chime().catch(() => {});
     await this.speak(`${missed ? '놓친 알림입니다.' : '알림입니다.'} ${r.label}${r.kind === 'alarm' ? `, ${formatTimeKo(new Date(r.due))}` : ''}`);
+    // 호출어 없이 "5분 뒤에 다시" / "그만"이라고 대답할 수 있게 잠시(10초) 듣기
+    if (r.id !== undefined && this.audio.micOn) {
+      this.setState('listening');
+      if (this.ringTimer) clearTimeout(this.ringTimer);
+      this.ringTimer = window.setTimeout(() => {
+        this.ringTimer = null;
+        if (this.state === 'listening' && !this.ep.isSpeaking && (prev === 'standby' || prev === 'off')) this.standby(false);
+      }, 10000);
+      return;
+    }
     if (prev === 'standby' || prev === 'off') this.standby(false);
     else { this.setState('listening'); this.startIdle(); }
   }
@@ -582,12 +725,32 @@ export class JarvisEngine {
     });
   }
 
+  /**
+   * 말하기. 여러 문장이면 문장마다 음성을 만들어 첫 문장부터 바로 말하고,
+   * 말하는 동안 다음 문장을 미리 만든다 (긴 안내도 기다리지 않음. 측정: 7문장 28초, PSOLA
+   * 전체 한 번에 950ms → 첫 문장 59ms)
+   */
   async speak(text: string, preview?: any): Promise<void> {
     const gen = this.generation;
     const epoch = this.speechEpoch;
-    const audio = await this.fetchTts(text, preview).catch(() => null);
-    if (gen !== this.generation || epoch !== this.speechEpoch) return;
-    await this.playSpeech(text, audio, gen);
+    const stale = () => gen !== this.generation || epoch !== this.speechEpoch;
+    // 브라우저 내장 음성은 글을 바로 읽으므로 나눌 필요가 없다 (나누면 문장 사이가 끊길 뿐)
+    const parts = this.settings.voice.ttsEngine === 'browser' ? [text] : splitSentences(text);
+    if (parts.length <= 1) {
+      const audio = await this.fetchTts(text, preview).catch(() => null);
+      if (stale()) return;
+      await this.playSpeech(text, audio, gen);
+      return;
+    }
+    let next: Promise<ArrayBuffer | null> = this.fetchTts(parts[0], preview).catch(() => null);
+    for (let i = 0; i < parts.length; i++) {
+      const audio = await next;
+      if (stale()) return;
+      next = i + 1 < parts.length ? this.fetchTts(parts[i + 1], preview).catch(() => null) : Promise.resolve(null);
+      // 화면 자막은 처음부터 전체 문장을 보여 주고, 소리만 문장 단위로 이어서 재생
+      await this.playSpeech(parts[i], audio, gen, i === 0 ? text : null);
+      if (stale()) return;
+    }
   }
 
   private fetchTts(text: string, preview?: any) {
@@ -595,13 +758,16 @@ export class JarvisEngine {
     return this.api.tts(text, preview);
   }
 
-  private async playSpeech(text: string, wav: ArrayBuffer | null, gen: number) {
+  /** display: 화면·상태에 보여 줄 글 (기본은 text, null이면 이미 보여 준 것으로 보고 다시 알리지 않음) */
+  private async playSpeech(text: string, wav: ArrayBuffer | null, gen: number, display: string | null = text) {
     if (gen !== this.generation) return;
     const items = splitSentences(text).map((s) => ({ text: s, start: Date.now(), end: Infinity }));
     this.recentSpeech.push(...items);
     this.recentSpeech = this.recentSpeech.slice(-12);
-    this.setState('speaking', text);
-    this.emit('speaking', text);
+    if (display !== null) {
+      this.setState('speaking', display);
+      this.emit('speaking', display);
+    }
     try {
       if (wav) await this.audio.play(wav);
       else await this.audio.speakBrowser(text, { speed: this.settings.voice.speed, volume: this.settings.voice.volume, deep: this.settings.voice.pitchPreset !== 'natural' });
@@ -619,7 +785,7 @@ export class JarvisEngine {
 
   // ---------------- 녹음 테스트 / 목소리 등록 ----------------
   /** 한 문장 녹음 → 인식 결과 반환. 대화 처리는 잠시 멈춘다. */
-  async recordOnce(o: { timeoutMs?: number; pauseSeconds?: number } = {}): Promise<{ audio: Float32Array; result: Awaited<ReturnType<JarvisApi['stt']>>; noiseFloor: number; speechRms: number; seconds: number }> {
+  async recordOnce(o: { timeoutMs?: number; pauseSeconds?: number; mode?: 'test' | 'wake-test' } = {}): Promise<{ audio: Float32Array; result: Awaited<ReturnType<JarvisApi['stt']>>; noiseFloor: number; speechRms: number; seconds: number }> {
     if (!this.audio.micOn) await this.micOn();
     this.interruptSpeech();
     const prevOpts = { ...this.ep.opts };
@@ -637,7 +803,7 @@ export class JarvisEngine {
       });
       let s = 0, n = 0;
       for (let i = 0; i < audio.length; i++) { const a = Math.abs(audio[i]); if (a > noiseFloor * 2) { s += a * a; n++; } }
-      const result = await this.api.stt(this.toWav(audio), 'test');
+      const result = await this.api.stt(this.toWav(audio), o.mode ?? 'test');
       return { audio, result, noiseFloor, speechRms: Math.sqrt(s / Math.max(1, n)), seconds: audio.length / 16000 };
     } finally {
       this.recorder = null;
@@ -653,4 +819,11 @@ export class JarvisEngine {
   }
 
   getLevels() { return this.audio.levels(); }
+}
+
+/** 다음 알람 시각 말하기: "내일 오전 7시" */
+function answerNext(due: number): string {
+  const days = Math.round((new Date(due).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86400000);
+  const d = new Date(due);
+  return `${days === 0 ? '오늘' : days === 1 ? '내일' : days === 2 ? '모레' : `${d.getMonth() + 1}월 ${d.getDate()}일`} ${formatTimeKo(d)}`;
 }

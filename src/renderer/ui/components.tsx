@@ -1,7 +1,9 @@
 // PC 제어판과 iPhone 앱이 함께 쓰는 React 구성요소
 import React, { useEffect, useRef, useState } from 'react';
 import type { AllSettings, VoiceSettings, ThemeSettings } from '../../shared/settings';
-import { ENROLL_SENTENCES, proposeCorrections, type DictEntry } from '../../shared/korean';
+import { describeRepeat, normalizeRepeat, ruleDays } from '../../shared/reminders';
+import { BARGE_MODES } from '../../shared/barge';
+import { ENROLL_SENTENCES, proposeCorrections, bestWakeMatch, wakeWordWarnings, normalizeWakeWord, compact, type DictEntry } from '../../shared/korean';
 import type { JarvisApi } from '../engine/api';
 import type { JarvisEngine } from '../engine/conversation';
 
@@ -101,6 +103,8 @@ export function VoiceControls({ v, save, voices, onPreview }: { v: VoiceSettings
         </select>
         <button className="small" onClick={() => onPreview()}>🔊 음성 미리 듣기</button>
       </div>
+      <Seg label="말하는 중 끼어들기" value={v.bargeIn} options={BARGE_MODES} onChange={(x) => save({ bargeIn: x })} />
+      <p className="subtitle">자비스가 말하는 중에 "자비스, 그만" 또는 "자비스, (새 질문)"이라고 하면 멈추고 듣습니다. 스피커로는 자비스 목소리가 다시 마이크로 들어가 잘못 멈출 수 있어 기본은 이어폰·헤드셋일 때만 켜집니다.</p>
       <Seg label="음색" value={v.pitchPreset} options={[['deep', '남성 중저음'], ['low', '조금 낮게'], ['natural', '원래 음성']]} onChange={(x) => save({ pitchPreset: x })} />
       <Seg label="낮추는 방식" value={v.pitchMethod} options={[['resample', '굵게 (기존)'], ['psola', '또렷하게 (음색 유지)']]} onChange={(x) => save({ pitchMethod: x })} />
       <div className="row" role="group" aria-label="같은 문장을 방식별로 비교해 듣기">
@@ -416,10 +420,57 @@ function WakeEngineRow({ api, wake, reload, toast }: { api: JarvisApi; wake: any
 }
 
 /** 알람·타이머·메모·허용된 프로그램 (PC 제어판과 iPhone 공용) */
+/** 반복 규칙 고르기: 반복 안 함 / 매일 / 평일 / 주말 / 요일 직접 */
+export function RepeatPicker({ value, onChange, label }: { value: string; onChange: (v: string) => void; label: string }) {
+  const days = ruleDays(value) ?? [];
+  const custom = value.startsWith('days:');
+  const names = ['일', '월', '화', '수', '목', '금', '토'];
+  const setDay = (d: number) => {
+    const next = days.includes(d) ? days.filter((x) => x !== d) : [...days, d];
+    if (!next.length) return; // 요일을 하나도 안 고를 수는 없음 (반복을 끄려면 "반복 안 함")
+    onChange(next.length ? normalizeRepeat(`days:${next.join(',')}`) || `days:${next.join(',')}` : '');
+  };
+  return (
+    <>
+      <select aria-label={label} value={custom ? 'custom' : value} onChange={(e) => onChange(e.target.value === 'custom' ? 'days:1' : e.target.value)}>
+        <option value="">반복 안 함</option>
+        <option value="daily">매일</option>
+        <option value="weekdays">평일 (월~금)</option>
+        <option value="weekends">주말 (토·일)</option>
+        <option value="custom">요일 고르기</option>
+      </select>
+      {custom && (
+        <span role="group" aria-label={label + ' 요일'} className="day-picks">
+          {[1, 2, 3, 4, 5, 6, 0].map((d) => <button key={d} type="button" className={'small ' + (days.includes(d) ? 'on' : '')} aria-pressed={days.includes(d)} onClick={() => setDay(d)}>{names[d]}</button>)}
+        </span>
+      )}
+    </>
+  );
+}
+
+/** 알람이 울릴 때: "5분 뒤 다시" / "그만" (말로도 할 수 있음) */
+export function RingBanner({ ring, api, onDone, toast }: { ring: { reminder: any; missed: boolean } | null; api: JarvisApi; onDone: () => void; toast: (m: string) => void }) {
+  if (!ring) return null;
+  const r = ring.reminder;
+  return (
+    <div className="ring-banner" role="alertdialog" aria-label="알람">
+      <div className="ring-title">⏰ {ring.missed ? '놓친 알림' : '알림'} · {r.label}{r.repeat ? ` (${describeRepeat(r.repeat)})` : ''}</div>
+      <div className="row">
+        <button className="big" onClick={() => api.snoozeReminder(r.id, 5).then(() => { toast('5분 뒤에 다시 알려 드립니다'); onDone(); }, (e) => toast(e.message))}>⏰ 5분 뒤 다시</button>
+        <button className="big" onClick={onDone}>그만</button>
+      </div>
+      <p className="subtitle">말로도 됩니다: "5분 뒤에 다시", "그만"</p>
+    </div>
+  );
+}
+
+const hhmm = (ms: number) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+
 export function AssistantCard({ api, reminders, memos, toast, desktop }: { api: JarvisApi; reminders: any[]; memos: any[]; toast: (m: string) => void; desktop: boolean }) {
   const [memo, setMemo] = useState('');
   const [label, setLabel] = useState('');
   const [time, setTime] = useState('07:00');
+  const [repeat, setRepeat] = useState('');
   const [, tick] = useState(0);
   useEffect(() => { const t = setInterval(() => tick((x) => x + 1), 1000); return () => clearInterval(t); }, []);
   const err = (e: any) => toast(e.message);
@@ -428,7 +479,7 @@ export function AssistantCard({ api, reminders, memos, toast, desktop }: { api: 
     const [h, m] = time.split(':').map(Number);
     const d = new Date(); d.setHours(h, m, 0, 0);
     if (d.getTime() <= Date.now()) d.setDate(d.getDate() + 1);
-    api.addReminder({ kind: 'alarm', label: label || '알람', due: d.getTime() }).then(() => { toast(`${d.getMonth() + 1}/${d.getDate()} ${time} 알람을 맞췄습니다`); setLabel(''); }, err);
+    api.addReminder({ kind: 'alarm', label: label || '알람', due: d.getTime(), repeat: repeat || undefined }).then(() => { toast(repeat ? `${describeRepeat(repeat)} ${time} 알람을 맞췄습니다` : `${d.getMonth() + 1}/${d.getDate()} ${time} 알람을 맞췄습니다`); setLabel(''); }, err);
   };
   return (
     <>
@@ -441,16 +492,22 @@ export function AssistantCard({ api, reminders, memos, toast, desktop }: { api: 
       </div>
       <div className="row">
         <input type="time" aria-label="알람 시각" value={time} onChange={(e) => setTime(e.target.value)} style={{ minHeight: 50, fontSize: 20 }} />
+        <RepeatPicker label="새 알람 반복" value={repeat} onChange={setRepeat} />
         <button className="small" onClick={addAlarm}>알람 추가</button>
         {reminders.length > 0 && <button className="small" onClick={() => confirm('알림을 모두 취소할까요?') && api.clearReminders().catch(err)}>모두 취소</button>}
       </div>
       <table><tbody>
         {reminders.map((r) => (
           <tr key={r.id}>
-            <td>{r.kind === 'timer' ? '⏱' : '⏰'} {r.label}</td>
-            <td>{new Date(r.due).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</td>
-            <td className="value">{fmt(r.due - Date.now())} 남음</td>
-            <td><button className="small" onClick={() => api.deleteReminder(r.id).catch(err)}>취소</button></td>
+            <td>{r.kind === 'timer' ? '⏱' : '⏰'} {r.label}{r.repeat ? <span className="subtitle"> · {describeRepeat(r.repeat)}</span> : null}</td>
+            <td>
+              {r.kind === 'alarm'
+                ? <input type="time" aria-label={`${r.label} 시각`} value={hhmm(r.due)} onChange={(e) => e.target.value && api.updateReminder(r.id, { time: e.target.value }).catch(err)} />
+                : new Date(r.due).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+              {r.kind === 'alarm' && <RepeatPicker label={`${r.label} 반복`} value={r.repeat ?? ''} onChange={(v) => api.updateReminder(r.id, { repeat: v }).catch(err)} />}
+            </td>
+            <td className="value">{r.repeat ? '다음 ' : ''}{fmt(r.due - Date.now())} 남음</td>
+            <td><button className="small" onClick={() => api.deleteReminder(r.id).catch(err)}>{r.repeat ? '끄기' : '취소'}</button></td>
           </tr>
         ))}
         {!reminders.length && <tr><td className="subtitle">예약된 알림이 없습니다. "10분 뒤에 알려줘", "내일 아침 7시에 깨워줘"라고 말해 보세요.</td></tr>}
@@ -695,3 +752,193 @@ export function DataDialog({ api, onClose, toast }: { api: JarvisApi; onClose: (
   );
 }
 const RESET_TEXT = '모든 데이터 초기화';
+
+/** 업데이트 알림 (PC 전용): 켤지 묻기 → 새 버전 알림 → 사용자가 누를 때만 내려받기·설치 */
+export function UpdateCard({ api, toast, invoke }: { api: JarvisApi; toast: (m: string) => void; invoke?: (ch: string) => Promise<any> }) {
+  const [st, setSt] = useState<any>(null);
+  const [notes, setNotes] = useState(false);
+  const [later, setLater] = useState('');
+  const load = () => api.updateStatus().then(setSt).catch(() => {});
+  useEffect(() => { load(); }, []); // eslint-disable-line
+  useEffect(() => { if (st?.state !== 'downloading') return; const t = setInterval(load, 1000); return () => clearInterval(t); }, [st?.state]); // eslint-disable-line
+  if (!st) return null;
+  const err = (e: any) => toast(e.message);
+  const run = (p: Promise<any>) => p.then(setSt, err);
+  const v = st.latest?.version;
+  const mb = (n: number) => (n / 1048576).toFixed(1) + 'MB';
+  const lu = st.lastUpdate;
+  return (
+    <div className="card" aria-live="polite">
+      <h2>업데이트</h2>
+      {lu && Date.now() - lu.at < 7 * 86400000 && (
+        <div className={lu.ok ? 'notice' : 'error'}>{lu.ok ? `${lu.from} → ${lu.to} 업데이트를 마쳤습니다.` : `${lu.to} 버전이 정상으로 시작하지 않아 ${lu.from} 버전으로 되돌렸습니다.`}</div>
+      )}
+      {st.setting === 'unset' && (
+        <>
+          <p>새 버전이 나오면 알려 드릴까요? 하루 한 번 GitHub에 <b>최신 버전 번호만</b> 물어봅니다. 대화·음성·기기 정보는 보내지 않고, 설치는 직접 누를 때만 합니다.</p>
+          <div className="row"><button className="big" onClick={() => run(api.updateSetting(true))}>알림 켜기</button><button className="big" onClick={() => run(api.updateSetting(false))}>켜지 않기</button></div>
+        </>
+      )}
+      {st.setting !== 'unset' && (
+        <div className="row">
+          <label>현재 버전 {st.current}</label>
+          <span style={{ flex: 1 }} className="subtitle">{st.setting === 'on' ? '하루 한 번 새 버전 확인' : '자동 확인 꺼짐'}{st.lastCheck ? ` · 마지막 확인 ${new Date(st.lastCheck).toLocaleString('ko-KR')}` : ''}</span>
+          <button className="small" onClick={() => run(api.updateSetting(st.setting !== 'on'))}>{st.setting === 'on' ? '자동 확인 끄기' : '자동 확인 켜기'}</button>
+          <button className="small" disabled={st.state === 'checking' || st.state === 'downloading'} onClick={() => run(api.updateCheck())}>지금 확인</button>
+        </div>
+      )}
+      {st.state === 'latest' && <p className="subtitle">최신 버전을 쓰고 있습니다.</p>}
+      {st.state === 'checking' && <p className="subtitle">확인 중…</p>}
+      {(st.state === 'available' || st.state === 'downloading' || st.state === 'ready') && v && later !== v && (
+        <div className="notice" role="status">
+          <p style={{ fontSize: '1.2em' }}><b>새 버전 {v}이(가) 있습니다</b> {st.latest.size ? `(${mb(st.latest.size)})` : ''}</p>
+          {notes && <pre style={{ whiteSpace: 'pre-wrap', maxHeight: 240, overflow: 'auto' }}>{st.latest.notes || '바뀐 점 설명이 없습니다.'}</pre>}
+          {st.state === 'downloading' && <div className="row"><label>내려받는 중</label><div className="meter" aria-label="내려받기 진행"><i style={{ width: `${st.progress?.total ? Math.round((st.progress.received / st.progress.total) * 100) : 0}%` }} /></div><button className="small" onClick={() => run(api.updateCancel())}>취소</button></div>}
+          <div className="row">
+            <button className="big" onClick={() => setNotes(!notes)}>{notes ? '바뀐 점 닫기' : '바뀐 점 보기'}</button>
+            {st.state === 'available' && <button className="big" onClick={() => { setSt({ ...st, state: 'downloading', progress: { received: 0, total: st.latest.size } }); run(api.updateDownload()); }}>업데이트</button>}
+            {st.state === 'ready' && <button className="big" onClick={() => invoke ? invoke('update:install').then((r) => r?.message && toast(r.message), err) : toast('PC 프로그램에서만 설치할 수 있습니다')}>지금 설치 (자비스 다시 시작)</button>}
+            {st.state !== 'downloading' && <button className="big" onClick={() => setLater(v)}>나중에</button>}
+          </div>
+          {st.state === 'ready' && <p className="subtitle">내려받은 파일의 검증값(SHA256)을 확인했습니다. 설치 전에 데이터를 백업해 두었고, 새 버전이 정상으로 켜지지 않으면 자동으로 이전 버전으로 돌아갑니다.</p>}
+        </div>
+      )}
+      {st.state === 'error' && <div className="error" role="alert">{st.error}</div>}
+      {st.canRollback && <button className="small" onClick={() => invoke?.('update:rollback').then((r) => r?.message && toast(r.message), err)}>이전 버전으로 되돌리기</button>}
+      <p className="subtitle">자비스는 유료 코드 서명을 쓰지 않아 Windows가 처음 실행할 때 &quot;알 수 없는 게시자&quot; 경고를 보여 줄 수 있습니다. 릴리스 페이지의 .sha256 검증값과 파일이 같은지 확인한 뒤 &quot;추가 정보 → 실행&quot;을 누르세요.</p>
+    </div>
+  );
+}
+
+const ENROLL_TIMES = 5;
+
+/** 호출어: 바꾸기(경고), 내 목소리로 등록(5번 말하기), 잘못 깬 기록·거의 호출어 기록 보고 고치기 (PC 전용) */
+export function WakeWordDialog({ engine, api, settings, onClose, toast }: { engine: JarvisEngine; api: JarvisApi; settings: AllSettings; onClose: () => void; toast: (m: string) => void }) {
+  const current = settings.voice.wakeWords[0] ?? '자비스';
+  const [word, setWord] = useState(current);
+  const [keepJarvis, setKeepJarvis] = useState(settings.voice.wakeWords.includes('자비스') && current !== '자비스');
+  const [step, setStep] = useState<'main' | 'enroll'>('main');
+  const [tries, setTries] = useState<Array<{ heard: string; found: boolean; match: string; score: number }>>([]);
+  const [busy, setBusy] = useState(false);
+  const [accept, setAccept] = useState<Record<string, boolean>>({});
+  const [log, setLog] = useState<Awaited<ReturnType<JarvisApi['wakeLog']>>>([]);
+  const loadLog = () => api.wakeLog().then(setLog).catch(() => {});
+  useEffect(() => { loadLog(); }, []); // eslint-disable-line
+  const err = (e: any) => toast(e.message);
+  const clean = normalizeWakeWord(word);
+  const warnings = wakeWordWarnings(clean);
+  const saveWord = () => {
+    const words = keepJarvis && compact(clean) !== '자비스' ? [clean, '자비스'] : [clean];
+    return api.saveSettings({ voice: { wakeWords: words } }).then(() => toast(`이제 "${clean}"(으)로 부르세요`), err);
+  };
+  // 등록: 들린 말 중 호출어와 비슷하지만 다르게 들린 발음을 사전 후보로
+  const variants = [...new Map(tries.filter((t) => t.match && compact(t.match) !== compact(current) && t.score >= 0.45).map((t) => [t.match, t])).values()];
+  const record = async () => {
+    setBusy(true);
+    try {
+      const r = await engine.recordOnce({ pauseSeconds: 1.2, timeoutMs: 10000, mode: 'wake-test' }); // 실제 호출어 확인과 같은 방식, 기록에는 남기지 않음
+      const m = bestWakeMatch(r.result.raw || r.result.text, current);
+      setTries((x) => [...x, { heard: r.result.raw || r.result.text, found: r.result.wake.found, match: m.heard, score: m.score }]);
+    } catch (e: any) { toast(e.message); } finally { setBusy(false); }
+  };
+  const saveVariants = async () => {
+    const chosen = variants.filter((v) => accept[v.match] !== false);
+    for (const v of chosen) await api.addDictionary(v.match, current).catch(err);
+    toast(`발음 ${chosen.length}개를 "${current}"(으)로 알아듣도록 저장했습니다`);
+    setStep('main'); setTries([]);
+  };
+  const acceptNear = async (id: number, heard: string) => {
+    const m = bestWakeMatch(heard, current);
+    if (!m.heard) return;
+    await api.addDictionary(m.heard, current).then(() => toast(`"${m.heard}"도 호출어로 알아듣겠습니다`), err);
+    await api.clearWakeLog(id); loadLog();
+  };
+  const neverWake = async (id: number, heard: string) => {
+    const m = bestWakeMatch(heard, current);
+    const what = m.heard || heard;
+    // 호출어를 정확히 말한 것이면 빼지 않음 (빼면 "자비스"에 아예 깨지 않게 됨) → 기록만 지움
+    if (settings.voice.wakeWords.some((w) => compact(w) === compact(what))) {
+      toast(`"${what}"은 호출어 그대로라 뺄 수 없습니다. 기록만 지웠습니다.`);
+      await api.clearWakeLog(id); loadLog();
+      return;
+    }
+    await api.saveSettings({ voice: { wakeExclude: [...settings.voice.wakeExclude, what] } }).then(() => toast(`"${what}"에는 깨어나지 않겠습니다`), err);
+    // 같은 발음을 호출어로 알아듣게 저장해 둔 사전 항목이 있으면 함께 지움 (서로 반대되는 설정이 남지 않게)
+    const dict = await api.dictionary().catch(() => [] as DictEntry[]);
+    for (const d of dict) if (compact(d.heard) === compact(what) && settings.voice.wakeWords.some((w) => compact(w) === compact(d.intended)) && d.id) await api.deleteDictionary(d.id).catch(() => {});
+    await api.clearWakeLog(id); loadLog();
+  };
+  if (step === 'enroll') {
+    const done = tries.length >= ENROLL_TIMES;
+    return (
+      <Modal title={`호출어 등록 (${Math.min(tries.length + 1, ENROLL_TIMES)}/${ENROLL_TIMES})`} onClose={onClose}>
+        {!done ? (
+          <>
+            <p className="subtitle">평소에 부르듯이 한 번 말해 주세요.</p>
+            <div style={{ fontSize: 34, fontWeight: 800, color: 'var(--c)', margin: '16px 0' }}>{current}</div>
+            <button className="big" style={{ width: '100%' }} disabled={busy} onClick={record}>{busy ? '듣는 중…' : '🎤 말하기'}</button>
+          </>
+        ) : (
+          <>
+            <p><b>{ENROLL_TIMES}번 중 {tries.filter((t) => t.found).length}번</b> 바로 알아들었습니다.</p>
+            {variants.length > 0 ? (
+              <>
+                <p className="subtitle">이렇게도 들렸습니다. 이 발음도 호출어로 알아들을까요?</p>
+                {variants.map((v) => (
+                  <label key={v.match} style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+                    <input type="checkbox" checked={accept[v.match] !== false} onChange={(e) => setAccept((a) => ({ ...a, [v.match]: e.target.checked }))} style={{ width: 28, height: 28 }} /> “{v.match}” → “{current}”
+                  </label>
+                ))}
+                <button className="big" style={{ width: '100%', marginTop: 10 }} onClick={saveVariants}>저장</button>
+              </>
+            ) : <p className="subtitle">다르게 들린 발음이 없습니다. 지금 그대로 잘 알아듣습니다.</p>}
+            <button className="big" style={{ width: '100%', marginTop: 8 }} onClick={() => { setStep('main'); setTries([]); }}>닫기</button>
+          </>
+        )}
+        {tries.length > 0 && <div className="subtitle" style={{ marginTop: 10 }}>{tries.map((t, k) => <div key={k}>{k + 1}. “{t.heard || '(인식 안 됨)'}” {t.found ? '✓' : '✗'}</div>)}</div>}
+      </Modal>
+    );
+  }
+  return (
+    <Modal title="호출어" onClose={onClose}>
+      <div className="row">
+        <label htmlFor="wake-word">부르는 이름</label>
+        <input id="wake-word" aria-label="호출어" value={word} onChange={(e) => setWord(e.target.value)} style={{ flex: 1 }} />
+      </div>
+      {warnings.map((w) => <div key={w} className="notice" role="alert">⚠ {w}</div>)}
+      {compact(clean) !== '자비스' && (
+        <label style={{ display: 'flex', gap: 12, alignItems: 'center', margin: '8px 0' }}>
+          <input type="checkbox" checked={keepJarvis} onChange={(e) => setKeepJarvis(e.target.checked)} style={{ width: 28, height: 28 }} /> "자비스"라고 불러도 계속 깨어나기
+        </label>
+      )}
+      <button className="big" style={{ width: '100%' }} disabled={!clean} onClick={saveWord}>호출어 저장</button>
+
+      <h3>내 목소리로 호출어 등록</h3>
+      <p className="subtitle">"{current}"를 {ENROLL_TIMES}번 말하면, 다르게 들린 발음도 호출어로 알아듣도록 발음 사전에 저장합니다. 소리 파일은 녹음 저장에 동의한 경우에만 남습니다.</p>
+      <button className="big" style={{ width: '100%' }} onClick={() => { setTries([]); setStep('enroll'); }}>🎤 등록 시작</button>
+
+      <h3>호출어 기록</h3>
+      <p className="subtitle">잘못 깨어났을 때 "방금은 부른 게 아니야"라고 말하면 여기에 남습니다. 호출어와 비슷했지만 알아듣지 않은 말, 자비스가 말하는 중에 "자비스"로 들려 멈춘 말도 남습니다 (최근 200개, 대화 기록을 지우면 함께 지워짐).</p>
+      {log.some((l) => l.kind === 'barge') && <p className="subtitle">말하는 중 멈춤: {log.filter((l) => l.kind === 'barge').length}번 · 부르지 않았는데 멈췄다면 "이 말에는 멈추지 않기"를 누르세요.</p>}
+      {log.length === 0 && <p className="subtitle">기록이 없습니다.</p>}
+      {log.slice(0, 30).map((l) => (
+        <div key={l.id} className="row" style={{ flexWrap: 'wrap' }}>
+          <span style={{ flex: 1, minWidth: 180 }}>{l.kind === 'false' ? '잘못 깸' : l.kind === 'barge' ? '말하는 중 멈춤' : '거의 호출어'} · “{l.heard}” <small className="subtitle">{new Date(l.ts).toLocaleString('ko-KR')}</small></span>
+          {l.kind === 'near'
+            ? <button className="small" onClick={() => acceptNear(l.id, l.heard)}>호출어로 인정</button>
+            : <button className="small" onClick={() => neverWake(l.id, l.heard)}>{l.kind === 'barge' ? '이 말에는 멈추지 않기' : '이 말에는 깨지 않기'}</button>}
+          <button className="small" onClick={() => api.clearWakeLog(l.id).then(loadLog, err)}>지우기</button>
+        </div>
+      ))}
+      {log.length > 0 && <button className="small" onClick={() => api.clearWakeLog().then(loadLog, err)}>기록 모두 지우기</button>}
+      {settings.voice.wakeExclude.length > 0 && (
+        <>
+          <h3>깨어나지 않을 말</h3>
+          {settings.voice.wakeExclude.map((x) => (
+            <div key={x} className="row"><span style={{ flex: 1 }}>“{x}”</span><button className="small" onClick={() => api.saveSettings({ voice: { wakeExclude: settings.voice.wakeExclude.filter((y) => y !== x) } }).then(() => toast(`"${x}" 제외를 풀었습니다`), err)}>다시 인정</button></div>
+          ))}
+        </>
+      )}
+    </Modal>
+  );
+}

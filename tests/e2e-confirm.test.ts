@@ -53,16 +53,16 @@ describe.skipIf(!ready)('E2E: 잘못 들었을 때 확인 질문', () => {
       const say = (t: string) => page.evaluate((x) => (window as any).__jarvis.handleUtterance(x), t);
 
       // 1) 첫 번째: 잘못 들음 → 그대로 AI에 질문
-      await say('오늘 날시 알려줘');
-      expect(chats).toEqual(['오늘 날시 알려줘']);
+      await say('오늘 뉴수 알려줘');
+      expect(chats).toEqual(['오늘 뉴수 알려줘']);
       // 2) 같은 말을 다시 함 → AI로 보내지 않고 확인 질문
-      await say('오늘 날씨 알려줘');
-      await page.getByText('혹시 오늘 날씨 알려줘라고 하셨나요?').waitFor({ timeout: 5000 });
+      await say('오늘 뉴스 알려줘');
+      await page.getByText('혹시 오늘 뉴스 알려줘라고 하셨나요?').waitFor({ timeout: 5000 });
       expect(chats).toHaveLength(1);
       // 3) "응" → 발음 사전 저장 + 확인된 문장으로 답변
       await say('응');
-      await expect.poll(() => srv.db.listDictionary().map((d) => `${d.heard}→${d.intended}`)).toContain('날시→날씨');
-      expect(chats.at(-1)).toBe('오늘 날씨 알려줘');
+      await expect.poll(() => srv.db.listDictionary().map((d) => `${d.heard}→${d.intended}`)).toContain('뉴수→뉴스');
+      expect(chats.at(-1)).toBe('오늘 뉴스 알려줘');
 
       // 4) 다른 경우: "아니" → 저장하지 않고 다시 말해 달라고 함
       await say('음악 트러줘');
@@ -74,9 +74,9 @@ describe.skipIf(!ready)('E2E: 잘못 들었을 때 확인 질문', () => {
 
       // 5) 다른 질문(오늘→내일)은 확인 질문 없이 바로 답변
       const n = chats.length;
-      await say('내일 날씨는 어때');
-      await say('모레 날씨는 어때');
-      expect(chats.slice(n)).toEqual(['내일 날씨는 어때', '모레 날씨는 어때']);
+      await say('내일 점심은 뭐 먹지');
+      await say('모레 점심은 뭐 먹지');
+      expect(chats.slice(n)).toEqual(['내일 점심은 뭐 먹지', '모레 점심은 뭐 먹지']);
     } finally {
       await browser.close();
     }

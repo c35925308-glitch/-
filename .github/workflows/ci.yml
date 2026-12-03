@@ -32,18 +32,18 @@ jobs:
       - name: 라이브러리 설치
         run: npm ci
       - name: 음성 합성(espeak-ng), 가상 화면
-        run: sudo apt-get update && sudo apt-get install -y espeak-ng xvfb ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends espeak-ng xvfb ffmpeg
       - name: whisper.cpp 캐시
         id: whisper-cache
         uses: actions/cache@v4
         with:
           path: ~/whisper
-          key: whisper-${{ runner.os }}-${{ env.WHISPER_VERSION }}-${{ env.WHISPER_TEST_MODEL }}-base
+          key: whisper-${{ runner.os }}-${{ env.WHISPER_VERSION }}-${{ env.WHISPER_TEST_MODEL }}-base-portable
       - name: whisper.cpp 빌드 + 모델 내려받기
         if: steps.whisper-cache.outputs.cache-hit != 'true'
         run: |
           git clone --depth 1 --branch "$WHISPER_VERSION" https://github.com/ggml-org/whisper.cpp ~/whisper/src
-          cmake -S ~/whisper/src -B ~/whisper/build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
+          cmake -S ~/whisper/src -B ~/whisper/build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF
           cmake --build ~/whisper/build -j 4 --target whisper-server
           mkdir -p ~/whisper/models
           curl -L --fail --retry 3 -o ~/whisper/models/$WHISPER_TEST_MODEL https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$WHISPER_TEST_MODEL
@@ -76,10 +76,27 @@ jobs:
         env:
           JARVIS_FAKE_MIC: '1'
           JARVIS_SMOKE_WAKE: '1'
+          JARVIS_SMOKE_RESUME: '1'
           JARVIS_SMOKE_OUT: smoke.txt
           JARVIS_SMOKE_DELAY: '10000'
           WHISPER_SERVER_BIN: /home/runner/whisper/build/bin/whisper-server
           WHISPER_MODEL: /home/runner/whisper/models/${{ env.WHISPER_TEST_MODEL }}
+
+  # 드라마 스튜디오 실제 제작 시험은 영상 1분 36초를 끝까지 만드느라 7~9분 걸려 따로 동시에 돌린다 (전체 CI 시간 단축)
+  studio:
+    name: Linux - ASTRA DRAMA STUDIO 실제 제작 시험
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: 라이브러리 설치
+        run: npm ci
+      - name: 음성 합성(espeak-ng), 가상 화면, FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends espeak-ng xvfb ffmpeg
       - name: ASTRA DRAMA STUDIO 실제 제작 시험 (Electron, 시험용 자체 제작 영상)
         run: |
           npm run studio:build
@@ -112,11 +129,12 @@ jobs:
         run: |
           $env:JARVIS_FAKE_MIC = '1'
           $env:JARVIS_SMOKE_WAKE = '1'
+          $env:JARVIS_SMOKE_RESUME = '1'
           $env:JARVIS_SMOKE_DELAY = '10000'
           $env:JARVIS_SMOKE_OUT = "$PWD\smoke.txt"
           Remove-Item smoke.txt -ErrorAction SilentlyContinue
           $p = Start-Process -FilePath release\win-unpacked\ASTRA_JARVIS.exe -ArgumentList '--smoke-test' -PassThru
-          if (-not $p.WaitForExit(120000)) { Stop-Process -Id $p.Id -Force; Write-Host '시간 초과' }
+          if (-not $p.WaitForExit(180000)) { Stop-Process -Id $p.Id -Force; Write-Host '시간 초과' }
           node scripts/check-smoke.mjs smoke.txt
       - name: ASTRA_DRAMA_STUDIO.exe 빌드·실행 시험
         shell: pwsh

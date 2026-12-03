@@ -110,7 +110,7 @@ describe('설정 (SQLite + JSON 자동 저장)', () => {
 
 describe('AI 대화 (Ollama 스트리밍)', () => {
   it('문장 단위로 스트리밍하고 기록을 저장', async () => {
-    const r = await api('/api/chat', { method: 'POST', body: JSON.stringify({ text: '오늘 날씨 어때?' }) });
+    const r = await api('/api/chat', { method: 'POST', body: JSON.stringify({ text: '점심 메뉴 추천해 줘?' }) });
     expect(r.status).toBe(200);
     const lines = (await r.text()).trim().split('\n').map((l) => JSON.parse(l));
     const sentences = lines.filter((l) => l.type === 'sentence').map((l) => l.text);
@@ -121,7 +121,7 @@ describe('AI 대화 (Ollama 스트리밍)', () => {
     // 이전 대화 기억: 두 번째 요청에 첫 대화가 포함됨
     await (await api('/api/chat', { method: 'POST', body: JSON.stringify({ text: '내일은?' }) })).text();
     const contents = lastOllamaBody.messages.map((m: any) => m.content);
-    expect(contents).toContain('오늘 날씨 어때?');
+    expect(contents).toContain('점심 메뉴 추천해 줘?');
     const hist = await (await api('/api/history')).json();
     expect(hist.length).toBe(4);
   });

@@ -117,6 +117,9 @@ describe('음성 명령', () => {
   });
   it('문장 분할', () => {
     expect(splitSentences('안녕하세요. 자비스입니다! 무엇을 도와드릴까요?')).toHaveLength(3);
+    // 소수점은 문장 끝이 아님 (문장마다 음성을 만들 때 "1." / "5리터"로 나뉘면 "일. 오리터"로 읽힘)
+    expect(splitSentences('하루에 약 1.5리터입니다. 체중에 따라 다릅니다.')).toEqual(['하루에 약 1.5리터입니다.', '체중에 따라 다릅니다.']);
+    expect(splitSentences('약 0.033 리터입니다.')).toHaveLength(1);
   });
 });
 

@@ -3,7 +3,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
 const SEND = new Set(['engine:state', 'engine:error', 'engine:mic', 'engine:server', 'overlay:request-mode', 'overlay:move', 'overlay:move-end', 'ui:command', 'panel:open', 'tray:menu', 'emergency-stop']);
-const INVOKE = new Set(['desktop:displays', 'desktop:autolaunch-get', 'desktop:autolaunch-set', 'desktop:shortcut', 'wallpaper:apply', 'wallpaper:restore', 'overlay:set-mode', 'engine:get-state']);
+const INVOKE = new Set(['desktop:displays', 'desktop:autolaunch-get', 'desktop:autolaunch-set', 'desktop:shortcut', 'wallpaper:apply', 'wallpaper:restore', 'overlay:set-mode', 'engine:get-state', 'update:install', 'update:rollback']);
 const ON = new Set(['overlay:mode', 'engine:command', 'engine:state', 'engine:mic', 'panel:dialog']);
 
 const token: string = ipcRenderer.sendSync('desktop:token');

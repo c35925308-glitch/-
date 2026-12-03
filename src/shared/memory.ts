@@ -19,6 +19,8 @@ export function parseMemoryIntent(text: string): MemoryIntent | null {
   if (del && del[1] && !/^(내|제|다|전부|모두)$/.test(del[1].trim())) return { kind: 'mem_delete', query: del[1].trim() };
   if (SAVE_WORDS.test(raw)) {
     const body = raw.replace(SAVE_WORDS, '').replace(/(이?라고|을|를|것을|걸)$/, '').trim();
+    // "내 이름 기억해?"는 저장하라는 말이 아니라 기억하는지 묻는 말 (물음표, 또는 "내 ○○"뿐이고 내용이 없음)
+    if (/[?？]\s*$/.test(text) || /^(내|제|나의|저의)\s*\S+$/.test(body)) return null;
     // "기억해"만 말한 경우나 너무 짧은 내용은 제외
     if (compact(body).length >= 3) return { kind: 'mem_add', text: body };
   }
