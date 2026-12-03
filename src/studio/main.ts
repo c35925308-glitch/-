@@ -9,6 +9,9 @@ import { JobQueue } from './jobs';
 import { checkMedia, collectVideos, makeProxy, needsProxy, thumbnail } from './media';
 import { addToolsToPath, toolStatus } from './tools';
 import { findOnPath } from '../shorts/exec';
+import { loadEdit, type EditInput } from './edit';
+import { synthesizeNarration } from '../shorts/voice';
+import { mkdtempSync, mkdirSync as mkdirP } from 'node:fs';
 import { VIDEO_EXTS, type ImportResult, type Rights, type StudioSettings } from './types';
 
 app.setName('ASTRA DRAMA STUDIO');
@@ -138,6 +141,26 @@ function registerIpc() {
     return { shorts: f('shorts_9x16.mp4'), youtube: f('youtube_16x9.mp4'), thumbnail: f('thumbnail.jpg') };
   });
 
+  h('edit:load', (id: number) => {
+    const j = db.job(id);
+    if (!j || j.status !== 'done') throw new Error('완료된 결과만 편집할 수 있습니다.');
+    const v = db.video(j.video_id);
+    if (!v || !existsSync(v.path)) throw new Error('원본 영상을 찾을 수 없습니다.');
+    const opts = JSON.parse(j.options) as { settings?: { duration?: number }; edit?: { args?: { duration?: string } } };
+    const data = loadEdit(j.out_dir, Number(opts.edit?.args?.duration ?? opts.settings?.duration ?? 60));
+    return { ...data, sourceUrl: mediaUrl(v.path), sourceDuration: v.duration, videoName: v.name, proxy: needsProxy({ videoCodec: v.video_codec }, v.path) };
+  });
+  h('edit:source-proxy', async (id: number) => { const j = db.job(id); const v = j && db.video(j.video_id); if (!v) throw new Error('영상 없음'); return mediaUrl(await makeProxy(tool('ffmpeg'), v.path, CACHE)); });
+  h('edit:tts-preview', async (text: string) => {
+    const t = String(text ?? '').trim().slice(0, 200);
+    if (!t) throw new Error('문장을 입력하세요.');
+    const work = mkdtempSync(join(CACHE, 'tts-'));
+    const r = await synthesizeNarration({ ffmpeg: tool('ffmpeg'), ffprobe: tool('ffprobe'), work, lines: { climax: t }, log: () => {} });
+    const f = r.narration.climax?.file;
+    if (!f) throw new Error('내레이션 음성을 만들지 못했습니다.');
+    return { url: mediaUrl(f), duration: r.narration.climax!.duration, engine: r.engine };
+  });
+  h('edit:rerender', (id: number, input: EditInput) => queue.enqueueEdit(id, input));
   h('settings:get', () => ({ ...db.settings(), outputRoot: queue.outputRoot() }));
   h('settings:save', (s: Partial<StudioSettings>) => db.saveSettings(s));
   h('settings:pick', async (kind: 'dir' | 'file') => {
@@ -149,6 +172,7 @@ function registerIpc() {
 
 app.whenReady().then(async () => {
   addToolsToPath(TOOLS);
+  mkdirP(CACHE, { recursive: true });
   protocol.handle('astra-media', serveFile);
   const wasm = [join(__dirname, 'sql-wasm.wasm'), join(process.resourcesPath ?? '', 'sql-wasm.wasm')].find(existsSync) ?? null;
   db = await StudioDB.open(join(DATA, 'studio.sqlite'), wasm);

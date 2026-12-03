@@ -1,6 +1,7 @@
 // ASTRA DRAMA STUDIO 화면 (React)
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Editor } from './editor';
 import { JOB_STATUS_LABEL, RIGHTS_LABEL, type ImportResult, type JobEvent, type JobRow, type Rights, type StudioSettings, type ToolStatus, type VideoRow } from '../types';
 
 declare global {
@@ -33,6 +34,7 @@ function App() {
   const [jobSel, setJobSel] = useState<number | null>(null);
   const [logs, setLogs] = useState<Record<number, string[]>>({});
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [editJob, setEditJob] = useState<JobRow | null>(null);
 
   const say = useCallback((s: string) => { setToast(s); setTimeout(() => setToast((t) => (t === s ? '' : t)), 6000); }, []);
   const reload = useCallback(async () => { setVideos(await api.invoke<VideoRow[]>('videos:list')); setJobs(await api.invoke<JobRow[]>('jobs:list')); }, []);
@@ -130,10 +132,11 @@ function App() {
             {!jobs.length && <div className="empty">아직 제작한 영상이 없습니다.</div>}
             {jobs.map((j) => <JobCard key={j.id} j={j} name={videos.find((v) => v.id === j.video_id)?.name ?? `영상 #${j.video_id}`} sel={j.id === jobSel}
               onSel={async () => { setJobSel(j.id); if (!logs[j.id]) { const ls = await api.invoke<Array<{ line: string }>>('jobs:logs', j.id); setLogs((l) => ({ ...l, [j.id]: ls.map((x) => x.line) })); } }}
-              logs={j.id === jobSel ? logs[j.id] ?? [] : null} />)}
+              logs={j.id === jobSel ? logs[j.id] ?? [] : null} onEdit={() => setEditJob(j)} />)}
           </div>
         </section>
       </main>
+      {editJob && <Editor job={editJob} onClose={() => setEditJob(null)} onStarted={(j) => { setEditJob(null); setJobSel(j.id); say('편집한 내용으로 새 버전 제작을 시작했습니다.'); void reload(); }} />}
       {settingsOpen && <Settings onClose={() => { setSettingsOpen(false); void refreshTools(); }} />}
       {toast && <div className="toast" role="status">{toast}</div>}
     </div>
@@ -195,7 +198,8 @@ function VideoDetail({ v, onStart, say, reload, onRemoved }: { v: VideoRow; onSt
   );
 }
 
-function JobCard({ j, name, sel, onSel, logs }: { j: JobRow; name: string; sel: boolean; onSel: () => void; logs: string[] | null }) {
+function JobCard({ j, name, sel, onSel, logs, onEdit }: { j: JobRow; name: string; sel: boolean; onSel: () => void; logs: string[] | null; onEdit: () => void }) {
+  const editFrom = useMemo(() => { try { return (JSON.parse(j.options) as { edit?: { from: number } }).edit?.from ?? null; } catch { return null; } }, [j.options]);
   const [res, setRes] = useState<{ shorts: string | null; youtube: string | null; thumbnail: string | null } | null>(null);
   const logRef = useRef<HTMLDivElement>(null);
   useEffect(() => { if (sel && j.status === 'done') void api.invoke<typeof res>('jobs:result', j.id).then(setRes); }, [sel, j.status, j.id]);
@@ -205,7 +209,7 @@ function JobCard({ j, name, sel, onSel, logs }: { j: JobRow; name: string; sel: 
     <>
       <div className={`job ${j.status}${sel ? ' sel' : ''}`} onClick={onSel}>
         <div className="row" style={{ justifyContent: 'space-between' }}>
-          <strong style={{ fontSize: 13, wordBreak: 'break-all' }}>{name}</strong>
+          <strong style={{ fontSize: 13, wordBreak: 'break-all' }}>#{j.id} {name}{editFrom ? <span className="meta"> · 편집본(#{editFrom}에서)</span> : null}</strong>
           <span className="meta">{JOB_STATUS_LABEL[j.status]}{j.started ? ` · ${elapsed}초` : ''}</span>
         </div>
         <div className="bar" role="progressbar" aria-valuenow={Math.round(j.progress * 100)} aria-valuemin={0} aria-valuemax={100}><i style={{ width: `${Math.round(j.progress * 100)}%` }} /></div>
@@ -213,6 +217,7 @@ function JobCard({ j, name, sel, onSel, logs }: { j: JobRow; name: string; sel: 
         {j.error && <div className="err">{j.error.split('\n').slice(0, 6).join('\n')}</div>}
         <div className="row" style={{ marginTop: 6 }}>
           {(j.status === 'running' || j.status === 'queued') && <button className="danger" onClick={(e) => { e.stopPropagation(); void api.invoke('jobs:cancel', j.id); }}>중단</button>}
+          {j.status === 'done' && <button onClick={(e) => { e.stopPropagation(); onEdit(); }}>편집</button>}
           <button onClick={(e) => { e.stopPropagation(); void api.invoke('jobs:open', j.id); }}>결과 폴더</button>
         </div>
       </div>

@@ -4,7 +4,7 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron';
 const INVOKE = new Set([
   'tools:status', 'tools:open-dir', 'videos:list', 'videos:pick-files', 'videos:pick-folder', 'videos:import', 'videos:check', 'videos:set-rights',
   'videos:remove', 'videos:preview', 'videos:preview-proxy', 'videos:thumb', 'videos:reveal', 'jobs:list', 'jobs:start', 'jobs:cancel', 'jobs:logs',
-  'jobs:open', 'jobs:result', 'settings:get', 'settings:save', 'settings:pick', 'app:info',
+  'jobs:open', 'jobs:result', 'edit:load', 'edit:source-proxy', 'edit:tts-preview', 'edit:rerender', 'settings:get', 'settings:save', 'settings:pick', 'app:info',
 ]);
 const ON = new Set(['video:updated', 'video:thumb', 'job:update']);
 

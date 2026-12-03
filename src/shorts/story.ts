@@ -274,3 +274,45 @@ export function buildTimeline(p: PlanInput): PlanResult {
   return { items, t };
   }
 }
+
+/** 사용자가 편집 화면에서 정한 구성 (edit_plan.json) */
+export interface EditPlan {
+  hook: { start: number; end: number };
+  scenes: Array<{ start: number; end: number; section?: SectionId }>;
+}
+
+const EDIT_SECTIONS: SectionId[] = ['setup', 'conflict', 'rising', 'climax', 'ending'];
+
+/** 편집 구성 검사·정리 → 엔진 입력(후킹, 고른 장면, 구간). 잘못된 값은 이유와 함께 거부 */
+export function applyEditPlan(a: Analysis, plan: EditPlan): { hook: { start: number; end: number; text: string; reasons: string[] }; picked: Beat[]; sections: SectionId[]; notes: string[] } {
+  const notes: string[] = [];
+  const clampR = (s: number, e: number, what: string) => {
+    if (!Number.isFinite(s) || !Number.isFinite(e)) throw new Error(`${what}: 시작·끝 시각이 숫자가 아닙니다`);
+    const st = Math.max(0, Math.min(a.duration, s)), en = Math.max(0, Math.min(a.duration, e));
+    if (st !== s || en !== e) notes.push(`${what}: 원본 길이를 벗어난 부분을 잘라냈습니다`);
+    if (en - st < 0.3) throw new Error(`${what}: 길이가 너무 짧습니다 (0.3초 이상)`);
+    return [st, en] as const;
+  };
+  if (!plan?.hook || !Array.isArray(plan.scenes)) throw new Error('편집 구성 파일 형식이 올바르지 않습니다 (hook, scenes 필요)');
+  if (!plan.scenes.length) throw new Error('장면이 하나 이상 있어야 합니다');
+  if (plan.scenes.length > 40) throw new Error('장면은 40개까지 넣을 수 있습니다');
+  const [hs, he] = clampR(plan.hook.start, plan.hook.end, '후킹 장면');
+  if (he - hs > 8) notes.push('후킹 장면이 8초보다 깁니다. 첫 화면은 짧을수록 효과적입니다');
+  const hookSegs = dialogueIn(a.segments, hs, he);
+  const hook = { start: hs, end: he, text: hookSegs.map((s) => s.text).join(' '), reasons: ['사용자 지정'] };
+  const picked: Beat[] = plan.scenes.map((sc, i) => {
+    const [s, e] = clampR(sc.start, sc.end, `장면 ${i + 1}`);
+    const segs = dialogueIn(a.segments, s, e);
+    const text = segs.map((x) => x.text).join(' ');
+    const r = scoreRange(a, s, e, text);
+    return { start: s, end: e, segments: segs, text, score: r.score, reasons: ['사용자 지정', ...r.reasons] };
+  });
+  const auto = assignSections([...picked]);
+  const sections = plan.scenes.map((sc, i) => (sc.section && EDIT_SECTIONS.includes(sc.section) ? sc.section : auto[i]));
+  return { hook, picked, sections, notes };
+}
+
+export function toEditPlan(hook: { start: number; end: number }, picked: Beat[], sections: SectionId[]): EditPlan & { texts: string[] } {
+  const r = (x: number) => Math.round(x * 1000) / 1000;
+  return { hook: { start: r(hook.start), end: r(hook.end) }, scenes: picked.map((b, i) => ({ start: r(b.start), end: r(b.end), section: sections[i] })), texts: picked.map((b) => b.text) };
+}

@@ -9,7 +9,7 @@ import { checkAudioSync, checkSubtitleSync, checkVideo, formatQa, narrationOverl
 import { assemble, defaultFontsDir, exportHighlights, layoutFor, renderAudio, renderItem, renderThumbnail, type Framing, type Mode } from './render';
 import { findFaceModel, loadFaceDetector, trackFaces } from './face';
 import { aiScript, applyUserScript, templateMetadata, templateScript, type StoryContext } from './script';
-import { buildBeats, buildTimeline, chooseHook, scoreBeats, selectBeats, assignSections } from './story';
+import { buildBeats, buildTimeline, chooseHook, scoreBeats, selectBeats, assignSections, applyEditPlan, toEditPlan, type EditPlan } from './story';
 import { buildAss, buildSrt, collectEvents } from './subtitles';
 import { clock, wrapLines } from './text';
 import { SECTION_LABEL, type Beat, type Metadata, type SectionId, type StoryScript, type Timeline } from './types';
@@ -104,14 +104,16 @@ export async function produce(input: string, a: Args, hooks: ProduceHooks = {}):
 
   step(2, '하이라이트 선정');
   const beats = scoreBeats(an, buildBeats(an));
-  const hook = chooseHook(an, beats);
+  let hook = chooseHook(an, beats);
+  const userPlan = a.plan ? applyEditPlan(an, JSON.parse(readFileSync(resolve(String(a.plan)), 'utf8')) as EditPlan) : null;
+  if (userPlan) { hook = userPlan.hook; userPlan.notes.forEach(warn); log(`  편집 구성 적용: 후킹 + 장면 ${userPlan.picked.length}개 (${a.plan})`); }
   log(`  이야기 단위 ${beats.length}개, 후킹 대사: ${clock(hook.start)} "${hook.text}"`);
 
   step(3, '후킹 문구와 이야기 구성');
   const estNar = 5 * 3.2;
   let budget = Math.max(5, (target - (hook.end - hook.start) - estNar) * 1.12);
-  let picked = selectBeats(beats, budget, an.duration);
-  let sections = assignSections(picked);
+  let picked = userPlan ? userPlan.picked : selectBeats(beats, budget, an.duration);
+  let sections = userPlan ? userPlan.sections : assignSections(picked);
   const allText = an.segments.map((s) => s.text).join(' ');
   const ctx = (): StoryContext => ({ hook, picked, sections, allText });
   let script: StoryScript = templateScript(ctx());
@@ -137,6 +139,10 @@ export async function produce(input: string, a: Args, hooks: ProduceHooks = {}):
   for (let iter = 0; iter < 30; iter++) {
     const r = buildTimeline({ analysis: an, hook, picked, sections, narration: narration.narration, hookText: script.hookText, target });
     tl = r.timeline;
+    if (userPlan) {
+      if (r.overflow > 0.05) warn(`편집한 장면이 길어 최대 속도(1.2배)로도 목표 길이를 ${r.overflow.toFixed(1)}초 넘습니다. 장면을 줄이거나 목표 길이를 늘리세요.`);
+      break;
+    }
     if (r.overflow > 0.05 && picked.length > 1) {
       const top = Math.max(...picked.map((p) => p.score));
       const victim = [...picked].filter((p) => p.score !== top).sort((x, y) => x.score - y.score)[0];
@@ -162,6 +168,7 @@ export async function produce(input: string, a: Args, hooks: ProduceHooks = {}):
   // AI가 쓴 자료가 아니면 최종 구성과 (사용자) 후킹 문구로 다시 작성
   if (!script.source.startsWith('ollama')) meta = templateMetadata(finalCtx, script);
   if (a.credit) meta.description = meta.description.replace(/원작: \[[^\]]*\][^\n]*/, '원작: ' + String(a.credit));
+  writeFileSync(join(outDir, 'edit_plan.json'), JSON.stringify({ ...toEditPlan(hook, picked, sections), '설명': '편집 화면 또는 --plan edit_plan.json 으로 장면 순서·구간·길이를 바꿔 다시 만들 수 있습니다.' }, null, 2), 'utf8');
   writeFileSync(join(outDir, 'narration_script.json'), JSON.stringify({ hookText: script.hookText, narration: script.narration, source: script.source, '설명': '문장을 고친 뒤 --script narration_script.json 으로 다시 실행하면 그대로 반영됩니다. 빈 문자열이면 그 구간 내레이션을 뺍니다.' }, null, 2), 'utf8');
 
   // 얼굴 중심 세로 화면 (auto: 얼굴이 충분히 보이면 사용, face: 항상, blur: 사용 안 함)
@@ -269,7 +276,7 @@ export async function produce(input: string, a: Args, hooks: ProduceHooks = {}):
   const entries: Array<[string, string]> = [];
   for (const f of ['shorts_9x16.mp4', 'youtube_16x9.mp4', 'narration.wav', 'subtitles.srt', 'subtitles.ass', 'timeline.json', 'thumbnail.jpg',
     'youtube_titles.txt', 'description.txt', 'hashtags.txt', 'search_tags.txt', 'pinned_comments.txt', 'hook_texts.txt', 'thumbnail_texts.txt',
-    'copyright_check.txt', 'capcut_guide.txt', 'qa_report.txt', 'narration_script.json']) if (existsSync(join(outDir, f))) entries.push([f, join(outDir, f)]);
+    'copyright_check.txt', 'capcut_guide.txt', 'qa_report.txt', 'narration_script.json', 'edit_plan.json']) if (existsSync(join(outDir, f))) entries.push([f, join(outDir, f)]);
   for (const c of clips) entries.push(['highlight_clips/' + basename(c), c]);
   for (let k = 1; k <= 3; k++) entries.push([`thumbnail_candidates/thumb_${k}.jpg`, join(thumbDir, `thumb_${k}.jpg`)]);
   entries.push(['transcript.srt', join(outDir, 'transcript.srt')]);
