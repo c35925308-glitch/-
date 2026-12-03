@@ -3,6 +3,7 @@
   "ttsEngine": "auto",
   "voiceName": "",
   "pitchPreset": "deep",
+  "pitchMethod": "resample",
   "speed": 1,
   "pauseSeconds": 10,
   "volume": 1,
@@ -18,5 +19,6 @@
     "자비스"
   ],
   "idleToStandbySeconds": 40,
-  "whisperModel": "ggml-small.bin"
+  "whisperModel": "ggml-small.bin",
+  "wakeModel": "auto"
 }

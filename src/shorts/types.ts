@@ -74,6 +74,8 @@ export interface TimelineItem {
   dialogue: Segment[];
   /** 선택 이유 */
   reasons: string[];
+  /** 얼굴 중심 세로 화면: 조각 시간별 화면 중심 x(원본 가로 0~1) */
+  faceKeys?: Array<{ t: number; x: number }>;
 }
 
 export interface Timeline {

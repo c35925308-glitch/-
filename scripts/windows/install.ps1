@@ -1,5 +1,5 @@
 ﻿# ASTRA JARVIS AI 설치 / 업데이트
-param([switch]$Update, [switch]$Unattended)
+param([switch]$Update, [switch]$Unattended, [switch]$NoLaunch)
 . (Join-Path $PSScriptRoot 'common.ps1')
 
 Say ''
@@ -18,6 +18,9 @@ Ok "Windows $($os.Major).$($os.Build)"
 if (-not [Environment]::Is64BitOperatingSystem) { Fail '64비트 Windows가 필요합니다'; exit 1 }
 $ramGB = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
 Ok "메모리 ${ramGB}GB"
+if ($OfflineMode) { Ok "오프라인 설치 꾸러미 사용: $OfflineDir (내려받지 않고 검증 후 설치)" }
+# 필요 공간: 프로그램 약 0.5GB + 음성 인식 모델(small 0.47 + base 0.15) + 엔진 + 여유 0.5GB
+if (-not (Test-DiskSpace 1.7 $env:APPDATA)) { exit 1 }
 
 Title '3. ASTRA_JARVIS.exe 준비'
 $built = Join-Path $Root 'release\win-unpacked\ASTRA_JARVIS.exe'
@@ -50,12 +53,16 @@ New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 if (Test-Path $built) {
   & robocopy (Split-Path $built) "$InstallDir" /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
 } elseif ($portable) {
+  # 꾸러미의 실행 파일도 검증값이 맞을 때만 설치
+  if ($OfflineMode -and ($portable -eq (Join-Path $Root 'ASTRA_JARVIS.exe'))) {
+    try { $null = Get-OfflineFile 'ASTRA_JARVIS.exe' $Root } catch { Fail $_; exit 1 }
+  }
   Copy-Item $portable $Exe -Force
 } else { Fail 'ASTRA_JARVIS.exe를 찾을 수 없습니다. BUILD_WINDOWS.bat을 먼저 실행하세요.'; exit 1 }
 Ok "설치 위치: $Exe"
 
 Title '4. 한국어 음성 인식 엔진 (whisper.cpp, 로컬 처리)'
-try { Install-Whisper } catch { Fail $_; Warn 'REPAIR_JARVIS.bat으로 다시 시도할 수 있습니다.' }
+try { Install-Whisper } catch { Fail $_; if ($OfflineMode) { exit 1 }; Warn 'REPAIR_JARVIS.bat으로 다시 시도할 수 있습니다.' }
 $model = 'ggml-small.bin'
 if (-not $Unattended -and -not (Get-ChildItem $ModelsDir -Filter 'ggml-*.bin' -ErrorAction SilentlyContinue)) {
   Say '음성 인식 모델을 고르세요:'
@@ -63,13 +70,17 @@ if (-not $Unattended -and -not (Get-ChildItem $ModelsDir -Filter 'ggml-*.bin' -E
   Say '  2) 높은 정확도 (발음이 독특하거나 작은 목소리에 유리, CPU 12코어 이상 또는 고성능 PC 권장 - 보통 PC에서는 small보다 몇 배 느림) - ggml-large-v3-turbo-q5_0.bin (547MB)'
   if ((Read-Host '번호 (Enter=1)') -eq '2') { $model = 'ggml-large-v3-turbo-q5_0.bin' }
 }
-try { Install-WhisperModel $model } catch { Fail $_ }
+try { Install-WhisperModel $model } catch { Fail $_; if ($OfflineMode) { exit 1 } }
 # 호출어("자비스") 대기용 가벼운 모델: 대기 중 CPU 사용을 약 3분의 1로 줄임 (없으면 주 모델로 확인)
-try { Install-WhisperModel 'ggml-base.bin' } catch { Warn "호출어용 가벼운 모델을 받지 못했습니다. 주 모델로 대기합니다: $_" }
+try { Install-WhisperModel 'ggml-base.bin' } catch { if ($OfflineMode -and $_.ToString() -match '손상') { Fail $_; exit 1 }; Warn "호출어용 가벼운 모델을 받지 못했습니다. 주 모델로 대기합니다: $_" }
 
 Title '5. 무료 로컬 AI (Ollama)'
 $ollama = Find-Ollama
-if (-not $ollama) {
+$ollamaSetup = Join-Path $OfflineDir 'OllamaSetup.exe'
+if (-not $ollama -and $OfflineMode) {
+  if ((Test-Path $ollamaSetup) -and -not $Unattended -and (Ask '꾸러미에 있는 Ollama 설치 파일을 실행할까요?')) { Start-Process -FilePath $ollamaSetup -Wait; $ollama = Find-Ollama }
+  if (-not $ollama) { Warn 'Ollama(대화 엔진)는 꾸러미에 포함되지 않습니다. OFFLINE_README_KR.txt의 "Ollama를 USB로 옮기기"를 참고하세요. 그동안 음성 인식·알림·메모 등은 사용할 수 있습니다.' }
+} elseif (-not $ollama) {
   Warn "Ollama가 없습니다. 자비스의 대화 엔진(무료, 로컬)입니다."
   if ((Get-Command winget -ErrorAction SilentlyContinue) -and ($Unattended -or (Ask "Ollama를 winget으로 설치할까요?"))) {
     winget install -e --id Ollama.Ollama --accept-source-agreements --accept-package-agreements
@@ -83,7 +94,9 @@ if ($ollama) {
     for ($k = 0; $k -lt 20 -and -not (Test-OllamaRunning); $k++) { Start-Sleep 1 }
   }
   $have = Invoke-Native $ollama @("list")
-  if ($have -notmatch "exaone|qwen|gemma|llama") {
+  if ($OfflineMode -and $have -notmatch "exaone|qwen|gemma|llama") {
+    Warn 'AI 모델이 없습니다. 인터넷이 되는 PC에서 받은 모델을 OFFLINE_README_KR.txt 안내대로 옮기거나, 인터넷 연결 후 REPAIR_JARVIS.bat을 실행하세요.'
+  } elseif ($have -notmatch "exaone|qwen|gemma|llama") {
     Say "한국어 AI 모델을 고르세요 (처음 한 번 내려받기):"
     Say "  1) exaone3.5:7.8b  - 한국어 최고 품질 (4.8GB, 메모리 16GB 권장) [기본]"
     Say "  2) exaone3.5:2.4b  - 가벼움 (1.6GB, 메모리 8GB)"
@@ -119,4 +132,4 @@ Say '"개인 네트워크"만 허용하고 "공용 네트워크"는 체크하지
 Title '설치 완료'
 Ok '자비스는 Windows 로그인 시 자동 실행됩니다 (제어판에서 끌 수 있음).'
 Ok '평소에는 화면 오른쪽 아래 작은 로고로 대기합니다. "자비스"라고 불러보세요.'
-if ($Unattended -or (Ask '지금 자비스를 실행할까요?')) { Start-Process $Exe }
+if (-not $NoLaunch -and ($Unattended -or (Ask '지금 자비스를 실행할까요?'))) { Start-Process $Exe }

@@ -58,21 +58,31 @@ export function splitEvents(ev: SubEvent[], maxChars: number): Array<SubEvent & 
 const escAss = (s: string) => s.replace(/\\/g, '＼').replace(/[{}]/g, '').replace(/\n/g, ' ');
 
 /** 중요한 단어 하나만 노란색 */
-function emphasize(lines: string[], kind: SubEvent['kind']): string {
+function emphasize(lines: string[], kind: SubEvent['kind'], color = '&H00D7FF&'): string {
   const joined = lines.join(' ');
   const word = kind === 'hook' ? (pickEmphasis(joined) ?? lines[lines.length - 1].split(' ').slice(-1)[0]) : pickEmphasis(joined);
   let done = false;
   return lines.map((l) => {
     let t = escAss(l);
-    if (word && !done && t.includes(escAss(word))) { t = t.replace(escAss(word), `{\\c&H00D7FF&}${escAss(word)}{\\c&HFFFFFF&}`); done = true; }
+    if (word && !done && t.includes(escAss(word))) { t = t.replace(escAss(word), `{\\c${color}}${escAss(word)}{\\c&HFFFFFF&}`); done = true; }
     return t;
   }).join('\\N');
 }
 
-export function buildAss(tl: Timeline, layout: Layout, font: string): string {
+/** 자막 스타일 프리셋: 기본 / 예능형(크고 굵게, 강조 분홍) / 영화형(작고 얇게, 그림자) */
+export type SubStyle = 'basic' | 'variety' | 'cinema';
+export const SUB_STYLE_LABEL: Record<SubStyle, string> = { basic: '기본', variety: '예능형', cinema: '영화형' };
+const PRESET: Record<SubStyle, { scale: number; bold: number; outline: number; shadow: number; emph: string; outlineColor: string }> = {
+  basic: { scale: 1, bold: -1, outline: 5, shadow: 1, emph: '&H00D7FF&', outlineColor: '&H00000000' },
+  variety: { scale: 1.12, bold: -1, outline: 8, shadow: 3, emph: '&HB469FF&', outlineColor: '&H00301020' },
+  cinema: { scale: 0.86, bold: 0, outline: 2, shadow: 3, emph: '&H9BE6FF&', outlineColor: '&H00101010' },
+};
+
+export function buildAss(tl: Timeline, layout: Layout, font: string, preset: SubStyle = 'basic'): string {
+  const P = PRESET[preset] ?? PRESET.basic;
   const { width: W, height: H } = layout;
   const vertical = H > W;
-  const s = vertical ? 1 : 0.75;
+  const s = (vertical ? 1 : 0.75) * P.scale;
   const dlgSize = Math.round(72 * s), narSize = Math.round(62 * s), hookSize = Math.round(86 * s);
   // 9:16: 대사는 원본 화면 바로 아래(오른쪽 버튼 영역 피함), 내레이션은 위쪽 흐린 영역, 후킹은 내레이션 자리 위
   const dlgTop = vertical ? layout.videoBottom + 40 : 0;
@@ -80,14 +90,14 @@ export function buildAss(tl: Timeline, layout: Layout, font: string): string {
   const narBottom = vertical ? H - (layout.videoTop - 30) : 0;
   const styles = vertical
     ? [
-      `Style: Dialogue,${font},${dlgSize},&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,5,1,8,${marginL},${marginR},${dlgTop},1`,
-      `Style: Narration,${font},${narSize},&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,4,1,2,${marginL},${marginR},${narBottom},1`,
-      `Style: Hook,${font},${hookSize},&H00FFFFFF,&H00FFFFFF,&H00000000,&H78000000,-1,0,0,0,100,100,0,0,1,6,2,8,70,70,250,1`,
+      `Style: Dialogue,${font},${dlgSize},&H00FFFFFF,&H00FFFFFF,${P.outlineColor},&H64000000,${P.bold},0,0,0,100,100,0,0,1,${Math.max(1, Math.round(5 * P.outline / 5))},${Math.max(1, P.shadow)},8,${marginL},${marginR},${dlgTop},1`,
+      `Style: Narration,${font},${narSize},&H00FFFFFF,&H00FFFFFF,${P.outlineColor},&H64000000,${P.bold},0,0,0,100,100,0,0,1,${Math.max(1, Math.round(4 * P.outline / 5))},${Math.max(1, P.shadow)},2,${marginL},${marginR},${narBottom},1`,
+      `Style: Hook,${font},${hookSize},&H00FFFFFF,&H00FFFFFF,${P.outlineColor},&H78000000,${P.bold},0,0,0,100,100,0,0,1,${Math.max(1, Math.round(6 * P.outline / 5))},${Math.max(2, P.shadow)},8,70,70,250,1`,
     ]
     : [
-      `Style: Dialogue,${font},${dlgSize},&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,4,1,2,${marginL},${marginR},60,1`,
-      `Style: Narration,${font},${narSize},&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,4,1,8,${marginL},${marginR},50,1`,
-      `Style: Hook,${font},${hookSize},&H00FFFFFF,&H00FFFFFF,&H00000000,&H78000000,-1,0,0,0,100,100,0,0,1,5,2,8,120,120,60,1`,
+      `Style: Dialogue,${font},${dlgSize},&H00FFFFFF,&H00FFFFFF,${P.outlineColor},&H64000000,${P.bold},0,0,0,100,100,0,0,1,${Math.max(1, Math.round(4 * P.outline / 5))},${Math.max(1, P.shadow)},2,${marginL},${marginR},60,1`,
+      `Style: Narration,${font},${narSize},&H00FFFFFF,&H00FFFFFF,${P.outlineColor},&H64000000,${P.bold},0,0,0,100,100,0,0,1,${Math.max(1, Math.round(4 * P.outline / 5))},${Math.max(1, P.shadow)},8,${marginL},${marginR},50,1`,
+      `Style: Hook,${font},${hookSize},&H00FFFFFF,&H00FFFFFF,${P.outlineColor},&H78000000,${P.bold},0,0,0,100,100,0,0,1,${Math.max(1, Math.round(5 * P.outline / 5))},${Math.max(2, P.shadow)},8,120,120,60,1`,
     ];
   // 한 줄 글자 수: 화면 폭에서 여백을 빼고 글자 크기로 나눈다
   const maxChars = Math.floor((W - marginL - marginR) / (dlgSize * 1.0));
@@ -95,7 +105,7 @@ export function buildAss(tl: Timeline, layout: Layout, font: string): string {
   const style = { dialogue: 'Dialogue', narration: 'Narration', hook: 'Hook' } as const;
   const lines = events.map((e) => {
     const fade = e.kind === 'hook' ? '{\\fad(120,200)}' : e.kind === 'narration' ? '{\\fad(100,120)}' : '';
-    return `Dialogue: ${e.kind === 'hook' ? 2 : e.kind === 'narration' ? 1 : 0},${assTime(e.start)},${assTime(e.end)},${style[e.kind]},,0,0,0,,${fade}${emphasize(e.lines, e.kind)}`;
+    return `Dialogue: ${e.kind === 'hook' ? 2 : e.kind === 'narration' ? 1 : 0},${assTime(e.start)},${assTime(e.end)},${style[e.kind]},,0,0,0,,${fade}${emphasize(e.lines, e.kind, P.emph)}`;
   });
   return `[Script Info]
 ; ASTRA DRAMA SHORTS — 대사(Dialogue) / 내레이션(Narration) / 후킹(Hook) 스타일 분리

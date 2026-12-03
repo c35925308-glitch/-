@@ -143,6 +143,8 @@ export async function checkAudioSync(opts: { ffmpeg: string; src: string; file: 
       diffs.push(lag / R);
     }
   }
+  // 잴 대사가 하나도 없으면(대사 인식 없음) 실패가 아니라 '검사하지 못함'
+  if (!diffs.length && !bad.length) return { name: '자막-음성 싱크(원본 대사 소리 위치 측정)', ok: null, detail: '측정할 대사가 없어 검사하지 못함 (대사 인식 결과 없음)' };
   const absMax = diffs.length ? Math.max(...diffs.map(Math.abs)) : 0;
   const med = diffs.length ? [...diffs].sort((a, b) => a - b)[Math.floor(diffs.length / 2)] : 0;
   return {

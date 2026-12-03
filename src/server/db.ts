@@ -2,11 +2,11 @@
 import initSqlJs, { type Database } from 'sql.js';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, copyFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { DEFAULT_SETTINGS, mergeSection, type AllSettings, type SettingsSection, SETTINGS_FILES } from '../shared/settings';
+import { DEFAULT_SETTINGS, OLD_SYSTEM_PROMPTS, mergeSection, type AllSettings, type SettingsSection, SETTINGS_FILES } from '../shared/settings';
 import type { DictEntry } from '../shared/korean';
 
 export interface HistoryRow { id: number; role: 'user' | 'assistant'; text: string; ts: number; source: string }
-export interface ReminderRow { id: number; kind: 'timer' | 'alarm'; label: string; due: number; created: number; fired: number; source: string }
+export interface ReminderRow { id: number; kind: 'timer' | 'alarm'; label: string; due: number; created: number; fired: number; source: string; repeat: string }
 export interface MemoRow { id: number; text: string; created: number }
 export interface DeviceRow { id: string; name: string; created: number; lastSeen: number }
 
@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS reminders (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, label TEXT NOT NULL, due INTEGER NOT NULL, created INTEGER NOT NULL, fired INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL DEFAULT 'desktop');
 CREATE TABLE IF NOT EXISTS memories (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, importance INTEGER NOT NULL DEFAULT 1, created INTEGER NOT NULL, last_used INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS memos (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS wake_log (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, heard TEXT NOT NULL, score REAL NOT NULL DEFAULT 0, ts INTEGER NOT NULL);
 `;
 
 export class JarvisDB {
@@ -47,9 +48,16 @@ export class JarvisDB {
       j.db = new SQL.Database();
     }
     j.db.run(SCHEMA);
+    j.migrate();
     j.seedSettings();
     j.flush();
     return j;
+  }
+
+  /** 예전 데이터베이스에 새 칸 추가 (기존 데이터는 그대로) */
+  private migrate() {
+    const cols = this.all<{ name: string }>("PRAGMA table_info('reminders')").map((c) => c.name);
+    if (!cols.includes('repeat')) this.run("ALTER TABLE reminders ADD COLUMN repeat TEXT NOT NULL DEFAULT ''");
   }
 
   private seedSettings() {
@@ -126,7 +134,7 @@ export class JarvisDB {
   wipeAll() {
     const keep = this.getMeta('backupKeep');
     this.transaction(() => {
-      for (const t of ['history', 'recognition_log', 'memories', 'memos', 'pron_dict', 'phrases', 'reminders', 'devices', 'voice_profile', 'meta']) this.db.run(`DELETE FROM ${t}`);
+      for (const t of ['history', 'recognition_log', 'wake_log', 'memories', 'memos', 'pron_dict', 'phrases', 'reminders', 'devices', 'voice_profile', 'meta']) this.db.run(`DELETE FROM ${t}`);
       if (keep) this.db.run('INSERT INTO meta(key, value) VALUES (?, ?)', ['backupKeep', keep]);
     });
     this.resetSettings([]);
@@ -137,7 +145,16 @@ export class JarvisDB {
   getSettings(): AllSettings {
     const out: any = {};
     for (const r of this.all<{ section: string; value: string }>('SELECT section, value FROM settings')) out[r.section] = JSON.parse(r.value);
-    return { ...DEFAULT_SETTINGS, ...out };
+    // 새로 생긴 설정 항목은 기본값으로 채운다 (예전에 저장된 설정에는 없음)
+    const all: any = {};
+    for (const k of Object.keys(DEFAULT_SETTINGS) as SettingsSection[]) all[k] = { ...(DEFAULT_SETTINGS as any)[k], ...(out[k] ?? {}) };
+    // 사용자가 고치지 않은 예전 기본 프롬프트는 새 기본값으로
+    // (AI 설정을 한 번도 바꾸지 않은 경우 예전 기본 온도 0.6도 새 기본값으로)
+    if (OLD_SYSTEM_PROMPTS.includes(all.ai.systemPrompt)) {
+      all.ai.systemPrompt = DEFAULT_SETTINGS.ai.systemPrompt;
+      if (all.ai.temperature === 0.6) all.ai.temperature = DEFAULT_SETTINGS.ai.temperature;
+    }
+    return all;
   }
   updateSection<K extends SettingsSection>(section: K, patch: Partial<AllSettings[K]>): AllSettings[K] {
     if (!(section in DEFAULT_SETTINGS)) throw new Error('알 수 없는 설정 구역: ' + section);
@@ -204,11 +221,21 @@ export class JarvisDB {
     return this.all<HistoryRow>('SELECT id, role, text, ts, source FROM history ORDER BY id DESC LIMIT ?', [limit]).reverse();
   }
   /** 대화 기록을 지우면 들은 말 원문과 대화 요약도 함께 지운다 */
-  clearHistory() { this.run('DELETE FROM history'); this.run('DELETE FROM recognition_log'); this.run("DELETE FROM meta WHERE key = 'historySummary'"); }
+  clearHistory() { this.run('DELETE FROM history'); this.run('DELETE FROM recognition_log'); this.run('DELETE FROM wake_log'); this.run("DELETE FROM meta WHERE key = 'historySummary'"); }
   historyCount(): number { return this.get<{ n: number }>('SELECT COUNT(*) AS n FROM history')!.n; }
   /** 최근 keep개를 뺀 오래된 기록 */
   olderHistory(keep: number): HistoryRow[] { return this.all<HistoryRow>('SELECT id, role, text, ts, source FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY id DESC LIMIT ?) ORDER BY id', [keep]); }
   deleteHistoryUpTo(id: number) { this.run('DELETE FROM history WHERE id <= ?', [id]); }
+
+  // ---------- 호출어 기록 (잘못 깬 경우 / 거의 호출어였지만 인정하지 않은 경우) ----------
+  logWake(kind: 'false' | 'near' | 'barge', heard: string, score: number) {
+    this.run('INSERT INTO wake_log(kind, heard, score, ts) VALUES (?,?,?,?)', [kind, heard.slice(0, 100), score, Date.now()]);
+    this.run('DELETE FROM wake_log WHERE id <= (SELECT MAX(id) FROM wake_log) - 200');
+  }
+  listWakeLog(): Array<{ id: number; kind: 'false' | 'near' | 'barge'; heard: string; score: number; ts: number }> {
+    return this.all<any>('SELECT * FROM wake_log ORDER BY id DESC LIMIT 200');
+  }
+  deleteWakeLog(id?: number) { if (id) this.run('DELETE FROM wake_log WHERE id = ?', [id]); else this.run('DELETE FROM wake_log'); }
 
   // ---------- 기기 ----------
   addDevice(id: string, name: string, tokenHash: string) {
@@ -245,16 +272,24 @@ export class JarvisDB {
   setMeta(key: string, value: string) { this.run('INSERT INTO meta(key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', [key, value]); }
 
   // ---------- 알람 / 타이머 ----------
-  addReminder(kind: 'timer' | 'alarm', label: string, due: number, source: string): ReminderRow {
+  addReminder(kind: 'timer' | 'alarm', label: string, due: number, source: string, repeat = ''): ReminderRow {
     label = label.trim().slice(0, 100) || (kind === 'timer' ? '타이머' : '알람');
     if (!Number.isFinite(due)) throw new Error('시간이 올바르지 않습니다');
-    this.run('INSERT INTO reminders(kind, label, due, created, fired, source) VALUES (?,?,?,?,0,?)', [kind, label, Math.round(due), Date.now(), source]);
+    this.run('INSERT INTO reminders(kind, label, due, created, fired, source, repeat) VALUES (?,?,?,?,0,?,?)', [kind, label, Math.round(due), Date.now(), source, kind === 'alarm' ? repeat : '']);
     const id = this.get<{ id: number }>('SELECT last_insert_rowid() AS id')!.id;
     return this.get<ReminderRow>('SELECT * FROM reminders WHERE id = ?', [id])!;
   }
   pendingReminders(): ReminderRow[] { return this.all<ReminderRow>('SELECT * FROM reminders WHERE fired = 0 ORDER BY due'); }
   dueReminders(now: number): ReminderRow[] { return this.all<ReminderRow>('SELECT * FROM reminders WHERE fired = 0 AND due <= ? ORDER BY due', [now]); }
   markReminderFired(id: number) { this.run('UPDATE reminders SET fired = ? WHERE id = ?', [Date.now(), id]); }
+  getReminder(id: number): ReminderRow | undefined { return this.get<ReminderRow>('SELECT * FROM reminders WHERE id = ?', [id]); }
+  /** 반복 알람: 다음 시각으로 옮김 (울린 기록을 쌓지 않음) */
+  moveReminder(id: number, due: number) { this.run('UPDATE reminders SET due = ? WHERE id = ?', [Math.round(due), id]); }
+  updateReminder(id: number, p: { label?: string; due?: number; repeat?: string }) {
+    if (p.label !== undefined) this.run('UPDATE reminders SET label = ? WHERE id = ? AND fired = 0', [p.label.trim().slice(0, 100) || '알람', id]);
+    if (p.due !== undefined) this.run('UPDATE reminders SET due = ? WHERE id = ? AND fired = 0', [Math.round(p.due), id]);
+    if (p.repeat !== undefined) this.run("UPDATE reminders SET repeat = ? WHERE id = ? AND fired = 0 AND kind = 'alarm'", [p.repeat, id]);
+  }
   deleteReminder(id: number) { this.run('DELETE FROM reminders WHERE id = ? AND fired = 0', [id]); }
   clearReminders() { this.run('DELETE FROM reminders WHERE fired = 0'); }
 
