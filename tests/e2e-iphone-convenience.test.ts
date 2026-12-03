@@ -62,9 +62,9 @@ describe.skipIf(!ready)('E2E: iPhone 편의', () => {
       await page.getByRole('button', { name: /탭하여 자비스 시작/ }).waitFor();
 
       // 1) 주소로 받은 질문: 채워지기만 하고 자동으로 보내지 않음, 주소에서는 바로 지움
-      await page.goto(`${base()}/?ask=${encodeURIComponent('  오늘 날씨\n어때 ')}&noguide=1&debug=1`);
+      await page.goto(`${base()}/?ask=${encodeURIComponent('  점심 메뉴\n추천해 줘 ')}&noguide=1&debug=1`);
       const askBox = page.getByRole('region', { name: '단축어로 받은 질문' });
-      await expect.poll(() => askBox.getByLabel('보낼 질문').inputValue()).toBe('오늘 날씨 어때');
+      await expect.poll(() => askBox.getByLabel('보낼 질문').inputValue()).toBe('점심 메뉴 추천해 줘');
       expect(new URL(page.url()).searchParams.has('ask')).toBe(false);
       await page.waitForTimeout(2500);
       expect(chats).toEqual([]);
@@ -74,10 +74,10 @@ describe.skipIf(!ready)('E2E: iPhone 편의', () => {
       await page.waitForTimeout(1000);
       expect(await page.getByRole('region', { name: '단축어로 받은 질문' }).count()).toBe(0); // 새로 고침해도 다시 나오지 않음
       // 고쳐서 "보내기"를 눌러야 전송
-      await page.goto(`${base()}/?ask=${encodeURIComponent('오늘 날씨 어때')}&noguide=1&debug=1`);
-      await askBox.getByLabel('보낼 질문').fill('내일 날씨 어때');
+      await page.goto(`${base()}/?ask=${encodeURIComponent('점심 메뉴 추천해 줘')}&noguide=1&debug=1`);
+      await askBox.getByLabel('보낼 질문').fill('저녁 메뉴 추천해 줘');
       await askBox.getByRole('button', { name: '보내기' }).click();
-      await expect.poll(() => chats, { timeout: 10000 }).toEqual(['내일 날씨 어때']);
+      await expect.poll(() => chats, { timeout: 10000 }).toEqual(['저녁 메뉴 추천해 줘']);
       expect(await askBox.count()).toBe(0);
 
       // 2) 단축어 안내: 이 iPhone이 쓰는 주소

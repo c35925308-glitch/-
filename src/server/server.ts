@@ -26,6 +26,7 @@ import { DEFAULT_SETTINGS, type SettingsSection } from '../shared/settings';
 import { DataManager, ConfirmRequired } from './data';
 import { Updater } from './updater';
 import { SETUP_STEPS } from '../shared/setup';
+import { PLACES, WEATHER_CONSENT_TEXT, WEATHER_FAIL, WEATHER_OFF, WEATHER_TTL_MS, composeWeather, parseWeatherQuestion, round2, weatherUrl, type WeatherData } from '../shared/weather';
 import { lastOccurrence, nextOccurrence, normalizeRepeat } from '../shared/reminders';
 import { CHECK_ITEMS, sanitizeResult, checkReport, reportFileName, firewallVerdict, type CheckResult, type CheckStatus } from '../shared/checklist';
 
@@ -58,6 +59,8 @@ export interface ServerOptions {
   aiWatchMs?: number;
   /** 처음 실행이면 제어판에서 시작 마법사를 자동으로 열기 (Electron 앱만. 시험 서버는 끔) */
   setupWizard?: boolean;
+  /** 날씨 서비스 주소 (기본: Open-Meteo. 시험에서는 가짜 서버) */
+  weatherApiBase?: string;
   /** 보관된 이전 EXE 경로 (되돌리기 가능 여부) */
   previousExe?: () => string | null;
 }
@@ -79,6 +82,8 @@ const MIME: Record<string, string> = {
 };
 
 // 원격 기기(iPhone)가 보낼 수 있는 명령 (PC 시스템 설정 변경은 PC에서만)
+/** AI가 날씨를 지어내지 않도록 (날씨 질문은 AI 대신 날씨 기능이 답함) */
+const NO_WEATHER_GUESS = '날씨·기온·비 소식은 따로 알려 주지 않으면 모릅니다. 짐작해서 말하지 말고 모른다고 답하세요.';
 const DEVICE_COMMANDS = new Set(['wake', 'standby', 'stop-speaking', 'hologram-show', 'hologram-hide', 'mic-on', 'mic-off', 'sync']);
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -199,6 +204,42 @@ export async function createJarvisServer(opts: ServerOptions) {
   function setupState(): { steps: Record<string, 'done' | 'skipped'>; current: string; laterAt: number | null; finishedAt: number | null; existing?: boolean } {
     const d = { steps: {}, current: SETUP_STEPS[0], laterAt: null, finishedAt: null };
     try { const v = JSON.parse(db.getMeta('setupWizard') ?? 'null'); return v && typeof v === 'object' ? { ...d, ...v, steps: { ...(v.steps ?? {}) } } : d; } catch { return d; }
+  }
+
+  // ---------- 날씨 (사용자가 동의하고 켰을 때만 외부 요청) ----------
+  type WeatherSettings = { enabled: boolean; placeId: string; name: string; lat: number | null; lon: number | null; consentAt: number | null };
+  function weatherSettings(): WeatherSettings {
+    const d: WeatherSettings = { enabled: false, placeId: '', name: '', lat: null, lon: null, consentAt: null };
+    try { const v = JSON.parse(db.getMeta('weather') ?? 'null'); return v && typeof v === 'object' ? { ...d, ...v } : d; } catch { return d; }
+  }
+  let weatherCache: { key: string; at: number; data: WeatherData } | null = null;
+  let weatherRequests = 0;
+  /** 날씨 자료: 30분 안에 같은 지역이면 다시 보내지 않음. 꺼져 있으면 외부 요청 없이 null */
+  async function weatherData(): Promise<{ data: WeatherData; name: string } | 'off' | 'fail'> {
+    const w = weatherSettings();
+    if (!w.enabled || !w.consentAt || w.lat == null || w.lon == null) return 'off';
+    const key = `${round2(w.lat)},${round2(w.lon)}`;
+    if (weatherCache && weatherCache.key === key && Date.now() - weatherCache.at < WEATHER_TTL_MS) return { data: weatherCache.data, name: w.name };
+    try {
+      weatherRequests++;
+      // 위도·경도와 고정 항목만 보냄 (헤더에도 기기·사용자 정보 없음)
+      const r = await fetch(weatherUrl(opts.weatherApiBase ?? 'https://api.open-meteo.com', w.lat, w.lon), { signal: AbortSignal.timeout(8000), headers: { accept: 'application/json' } });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const data = (await r.json()) as WeatherData;
+      if (!data?.daily?.time?.length) throw new Error('자료 없음');
+      weatherCache = { key, at: Date.now(), data };
+      return { data, name: w.name };
+    } catch (e: any) { log('날씨 가져오기 실패:', e.message); return 'fail'; }
+  }
+  /** 날씨 질문 → 답 (AI를 쓰지 않음: 꺼져 있거나 자료가 없으면 지어내지 않음) */
+  async function weatherAnswer(text: string): Promise<string | null> {
+    const q = parseWeatherQuestion(text);
+    if (!q) return null;
+    const got = await weatherData();
+    if (got === 'off') return WEATHER_OFF;
+    if (got === 'fail') return WEATHER_FAIL;
+    if (q === 'range') return '날씨는 오늘, 내일, 모레까지만 알려 드릴 수 있습니다.';
+    return composeWeather(got.data, q, got.name);
   }
 
   function checkResults(): Record<string, CheckResult> {
@@ -678,6 +719,35 @@ export async function createJarvisServer(opts: ServerOptions) {
       return send(res, 200, w);
     }
 
+    // ----- 날씨 설정 (켜기·지역 바꾸기는 PC에서만, 켤 때 동의 필요) -----
+    if (p === '/api/weather/settings' && method === 'GET') {
+      const w = weatherSettings();
+      return send(res, 200, { enabled: w.enabled, placeId: w.placeId, name: w.name, lat: w.lat, lon: w.lon, consentAt: w.consentAt, places: PLACES, consentText: WEATHER_CONSENT_TEXT });
+    }
+    if (p === '/api/weather/settings' && method === 'PUT') {
+      if (desktopOnly()) return;
+      const b = await readJson(req);
+      const w = weatherSettings();
+      if (b.enabled === false) { db.setMeta('weather', JSON.stringify({ ...w, enabled: false })); weatherCache = null; return send(res, 200, { ...w, enabled: false }); }
+      let place: { id: string; name: string; lat: number; lon: number } | undefined = PLACES.find((x) => x.id === b.placeId);
+      if (!place && typeof b.lat === 'number' && typeof b.lon === 'number' && Math.abs(b.lat) <= 90 && Math.abs(b.lon) <= 180) place = { id: 'custom', name: String(b.name ?? '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 20) || '내 지역', lat: round2(b.lat), lon: round2(b.lon) };
+      if (!place && w.lat != null) place = { id: w.placeId, name: w.name, lat: w.lat, lon: w.lon! };
+      if (!place) return send(res, 400, { error: '지역을 골라 주세요' });
+      // 처음 켤 때는 안내를 보고 동의해야 함
+      if (b.enabled === true && !w.consentAt && b.consent !== true) return send(res, 400, { error: '날씨를 켜려면 안내를 읽고 동의해 주세요' });
+      const next = { enabled: b.enabled === true ? true : w.enabled, placeId: place.id, name: place.name, lat: round2(place.lat), lon: round2(place.lon), consentAt: b.consent === true ? Date.now() : w.consentAt };
+      db.setMeta('weather', JSON.stringify(next));
+      weatherCache = null;
+      return send(res, 200, next);
+    }
+    if (p === '/api/weather' && method === 'GET') {
+      const day = Math.max(0, Math.min(2, Number(url.searchParams.get('day') ?? 0) | 0));
+      const got = await weatherData();
+      if (got === 'off') return send(res, 200, { enabled: false, text: WEATHER_OFF });
+      if (got === 'fail') return send(res, 200, { enabled: true, ok: false, text: WEATHER_FAIL });
+      return send(res, 200, { enabled: true, ok: true, text: composeWeather(got.data, { dayOffset: day, focus: 'general' }, got.name), requests: weatherRequests });
+    }
+
     // ----- 실기 점검 도우미 (결과는 PC 데이터 폴더에만) -----
     if (p === '/api/check' && method === 'GET') return send(res, 200, { items: CHECK_ITEMS, results: checkResults() });
     const chk = p.match(/^\/api\/check\/item\/([\w-]+)$/);
@@ -727,6 +797,16 @@ export async function createJarvisServer(opts: ServerOptions) {
       const b = await readJson(req);
       const text = String(b.text ?? '').trim().slice(0, 2000);
       if (!text) return send(res, 400, { error: '내용이 없습니다' });
+      // 날씨 질문은 AI에 보내지 않음 (실제 자료로만 답하고, 꺼져 있으면 꺼져 있다고)
+      const wa = b.mode === 'easier' ? null : await weatherAnswer(text);
+      if (wa) {
+        const source = who.kind === 'device' ? `iphone:${who.name}` : 'desktop';
+        broadcast({ type: 'history', row: db.addHistory('user', text, source) });
+        broadcast({ type: 'history', row: db.addHistory('assistant', wa, source) });
+        res.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' });
+        res.write(JSON.stringify({ type: 'sentence', text: wa }) + '\n');
+        return void res.end(JSON.stringify({ type: 'done', reply: wa, model: 'weather' }) + '\n');
+      }
       const s = db.getSettings();
       const st = await ollamaStatus(s.ai);
       if (!st.ok || !st.model) return send(res, 503, { error: st.detail });
@@ -735,7 +815,7 @@ export async function createJarvisServer(opts: ServerOptions) {
       const memo = memoryPrompt(db.listMemories(), db.getMeta('historySummary'));
       // 시스템 프롬프트에는 바뀌지 않는 내용만 둔다. 현재 시각처럼 매번 바뀌는 내용은 마지막 질문에 붙인다:
       // 앞부분(시스템 프롬프트 + 대화 기록)이 지난번과 같으면 Ollama가 계산을 재사용해 첫 문장이 빨라진다
-      const messages: ChatMessage[] = [{ role: 'system', content: s.ai.systemPrompt + (memo ? '\n\n' + memo : '') }];
+      const messages: ChatMessage[] = [{ role: 'system', content: s.ai.systemPrompt + '\n' + NO_WEATHER_GUESS + (memo ? '\n\n' + memo : '') }];
       for (const h of history) messages.push({ role: h.role, content: h.text });
       const now = new Date().toLocaleString('ko-KR', { timeZone: 'Asia/Seoul', dateStyle: 'full', timeStyle: 'short' });
       let userContent = text;
