@@ -105,7 +105,7 @@ if (shots) await page.screenshot({ path: join(shots, 'studio_3_done.png') });
   await page.click('[aria-label="썸네일 2 선택"]');
   await page.waitForTimeout(500);
   if (!readFileSync(join(j1.out_dir, 'thumbnail.jpg')).equals(readFileSync(join(j1.out_dir, 'thumbnail_candidates', 'thumb_2.jpg')))) fail('썸네일 고르기 반영 안 됨'); else console.log('썸네일 2번 선택 반영 확인');
-  const rows = await page.$eval('.details table.qa tr', (t) => t.length);
+  const rows = await page.locator('.details table.qa tr').count();
   console.log('검사 결과 표 행:', rows);
   await page.click('text=CapCut용 폴더 내보내기');
   await page.waitForTimeout(800);
