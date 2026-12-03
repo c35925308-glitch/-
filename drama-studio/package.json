@@ -1,0 +1,96 @@
+{
+  "name": "astra-drama-studio",
+  "productName": "ASTRA DRAMA STUDIO",
+  "version": "8.0.0",
+  "description": "ASTRA DRAMA STUDIO 8.0 – FULL AUTOMATION ULTIMATE: 드라마 쇼츠 완전 자동 제작 프로그램",
+  "main": "dist/main.cjs",
+  "private": true,
+  "license": "MIT",
+  "author": "ASTRA DRAMA STUDIO",
+  "scripts": {
+    "build:renderer": "vite build",
+    "build:main": "node scripts/build-main.mjs",
+    "build": "npm run build:renderer && npm run build:main",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "sample": "node scripts/make-sample.mjs",
+    "render-test": "node scripts/render-test.mjs",
+    "make": "node dist/cli.cjs",
+    "icon": "node scripts/make-icon.mjs",
+    "start": "npm run build && electron .",
+    "dist:win": "npm run build && electron-builder --win --x64 --publish never"
+  },
+  "build": {
+    "appId": "ai.astra.dramastudio",
+    "productName": "ASTRA DRAMA STUDIO",
+    "executableName": "ASTRA_DRAMA_STUDIO",
+    "files": [
+      "dist/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "assets",
+        "to": "assets"
+      }
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "asar": true,
+    "asarUnpack": [
+      "node_modules/@techstark/opencv-js/**/*"
+    ],
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "requestedExecutionLevel": "asInvoker",
+      "signAndEditExecutable": false,
+      "artifactName": "ASTRA_DRAMA_STUDIO_win_x64.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "shortcutName": "ASTRA DRAMA STUDIO 8.0",
+      "artifactName": "ASTRA_DRAMA_STUDIO_Setup_${version}.exe"
+    },
+    "afterPack": "scripts/after-pack.cjs"
+  },
+  "dependencies": {
+    "@techstark/opencv-js": "4.10.0-release.1",
+    "sql.js": "^1.12.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@types/sql.js": "^1.4.9",
+    "@vitejs/plugin-react": "^6.3.0",
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "png-to-ico": "^2.1.8",
+    "@resvg/resvg-js": "^2.6.2",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "resedit": "^1.7.2",
+    "typescript": "^5.6.3",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2"
+  }
+}

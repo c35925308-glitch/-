@@ -288,3 +288,6 @@ MAKE_DRAMA_SHORTS.bat "D:\드라마\3화.mp4" --rights licensed --credit "작품
 - 저작권은 자동으로 확인할 수 없습니다. `--rights`로 밝힌 내용과 점검 목록이 copyright_check.txt에 남습니다. 조회수는 보장하지 않습니다.
 
 시험용 원본 만들기(저작권 없는 자체 제작 영상): `npm run shorts:sample` → `deliverables\sample\sample_drama.mp4`
+
+## 11. ASTRA DRAMA STUDIO 8.0 (새 데스크톱 프로그램)
+위 드라마 쇼츠 엔진을 확장한 화면 프로그램이 `drama-studio/` 폴더에 있습니다. 영상 하나를 넣고 **전체 자동 제작** 버튼을 누르면 9:16 쇼츠와 16:9 일반 영상, 말풍선 자막, 내레이션, 후킹 제목, 썸네일, 업로드 문안, CapCut 가져오기 파일을 한 번에 만듭니다. 설치·사용법: [drama-studio/README_KR.md](drama-studio/README_KR.md) (기존 `MAKE_DRAMA_SHORTS.bat`는 그대로 사용할 수 있습니다)
