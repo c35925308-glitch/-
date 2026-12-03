@@ -104,8 +104,10 @@ describe.skipIf(!ready || !hasEspeak)('E2E: 말하는 중 끼어들기 (실제 �
       const ev = await events();
       console.log('끼어들기 시험:', JSON.stringify(ev.filter((e) => e.k !== 'state')), '말한 시간(ms):', speakingTime(ev));
       expect(speakingTime(ev)!).toBeLessThan(20000); // 끝까지 말하지 않고 멈춤
-      const after = ev.filter((e) => e.k === 'state' && e.t >= ev.find((x) => x.k === 'barge')!.t);
-      expect(after[0]?.v).toBe('listening');
+      // 엔진은 듣기 상태로 바꾼 뒤 끼어들기를 알림 → 끼어든 시점의 상태(그 직전 마지막 상태 변화)가 "듣기"여야 함
+      const bargeAt = ev.find((x) => x.k === 'barge')!.t;
+      const stateAtBarge = ev.filter((e) => e.k === 'state' && e.t <= bargeAt).at(-1);
+      expect(stateAtBarge?.v).toBe('listening');
       await expect.poll(() => srv.db.listWakeLog().filter((l) => l.kind === 'barge').length).toBe(before + 1);
     } finally { await browser.close(); }
   }, 150000);
