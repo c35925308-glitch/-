@@ -65,3 +65,10 @@ section h2 { font-size:14px; margin:0; padding:12px 14px 8px; color:var(--dim); 
 .segs { display:flex; flex-direction:column; gap:4px; max-height:40vh; overflow:auto; }
 .chipbtn { font-size:12px; padding:3px 8px; border-radius:99px; }
 .chipbtn.on { border-color:var(--accent); color:var(--accent); }
+
+.details { margin:0 10px 8px; padding:10px; border:1px solid var(--line); border-radius:8px; background:var(--panel); font-size:13px; }
+.details h4 { margin:12px 0 6px; font-size:13px; } .details h4:first-child { margin-top:0; }
+.thumbpick { padding:2px; border-radius:6px; } .thumbpick img { width:84px; display:block; border-radius:4px; } .thumbpick.on { border-color:var(--accent); border-width:2px; }
+table.qa { width:100%; border-collapse:collapse; } table.qa td { border-top:1px solid var(--line); padding:5px 4px; vertical-align:top; }
+table.qa tr.fail td:first-child { color:var(--bad); font-weight:700; } table.qa tr.pass td:first-child { color:var(--ok); } table.qa tr.unknown td:first-child { color:var(--warn); }
+.help { color:var(--blue); font-size:12px; margin-top:2px; }

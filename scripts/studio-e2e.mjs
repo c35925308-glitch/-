@@ -94,6 +94,31 @@ await page.click('.job');
 await page.waitForTimeout(1500);
 if (shots) await page.screenshot({ path: join(shots, 'studio_3_done.png') });
 
+// ── 결과 화면: 업로드 문구 복사, 썸네일 고르기, 검사 결과 표, CapCut 폴더 ──
+{
+  await page.click(`.job.done:has-text("#${firstId} ")`);
+  await page.waitForSelector('.details table.qa');
+  await page.click('.details >> text=제목 복사');
+  const clip = await app.evaluate(({ clipboard }) => clipboard.readText());
+  const best = readFileSync(join(j1.out_dir, 'youtube_titles.txt'), 'utf8').match(/\[최종 추천 제목\]\n(.+)/)[1].trim();
+  if (clip !== best) fail(`제목 복사 실패: "${clip}" / "${best}"`); else console.log('제목 복사 확인:', clip);
+  await page.click('[aria-label="썸네일 2 선택"]');
+  await page.waitForTimeout(500);
+  if (!readFileSync(join(j1.out_dir, 'thumbnail.jpg')).equals(readFileSync(join(j1.out_dir, 'thumbnail_candidates', 'thumb_2.jpg')))) fail('썸네일 고르기 반영 안 됨'); else console.log('썸네일 2번 선택 반영 확인');
+  const rows = await page.$eval('.details table.qa tr', (t) => t.length);
+  console.log('검사 결과 표 행:', rows);
+  await page.click('text=CapCut용 폴더 내보내기');
+  await page.waitForTimeout(800);
+  const cc = join(j1.out_dir, 'CapCut_편집자료');
+  if (!existsSync(join(cc, '2_자막.srt')) || !existsSync(join(cc, '1_클립'))) fail('CapCut 폴더 내보내기 실패'); else console.log('CapCut 폴더 확인:', cc);
+  if (shots) await page.screenshot({ path: join(shots, 'studio_3b_results.png'), fullPage: true });
+  await page.click('text=AI 도구 설치');
+  await page.waitForSelector('[aria-label="AI 도구 설치"] >> text=whisper 모델 small');
+  if (shots) await page.screenshot({ path: join(shots, 'studio_3c_installer.png') });
+  await page.click('[aria-label="AI 도구 설치"] >> text=닫기');
+  console.log('AI 도구 설치 창 확인');
+}
+
 // ── 편집 화면: 후킹 문구, 장면 빼기·순서 바꾸기, 내레이션 고치고 미리 듣기 → 새 버전 ──
 const plan1 = JSON.parse(readFileSync(join(j1.out_dir, 'edit_plan.json'), 'utf8'));
 console.log(`편집 전: 장면 ${plan1.scenes.length}개`);
@@ -127,6 +152,13 @@ if (!existsSync(join(j1.out_dir, 'shorts_9x16.mp4'))) fail('이전 결과가 사
 await page.click(`.job >> nth=0`);
 await page.waitForTimeout(1200);
 if (shots) await page.screenshot({ path: join(shots, 'studio_5_versions.png') });
+// 캐시 정리: 결과물은 그대로
+await page.click('text=설정');
+await page.click('text=캐시·작업 폴더 정리');
+await page.waitForSelector('text=/MB 확보/');
+console.log('캐시 정리:', await page.textContent('text=/MB 확보/'));
+await page.click('.modal >> text=취소');
+for (const j of [j1, j1b, j2]) if (!existsSync(join(j.out_dir, 'shorts_9x16.mp4'))) fail('캐시 정리 후 결과물이 사라짐: ' + j.out_dir);
 const after = { hash: hash(src), mtime: statSync(src).mtimeMs };
 if (after.hash !== before.hash || after.mtime !== before.mtime) fail('원본 영상이 바뀌었습니다!'); else console.log('원본 보호 확인: 원본 파일 변경 없음');
 if (!existsSync(join(home, 'AppData', 'ASTRA DRAMA STUDIO', 'studio.sqlite')) && !existsSync(join(home, '.config', 'ASTRA DRAMA STUDIO', 'studio.sqlite'))) fail('전용 DB 파일 없음');

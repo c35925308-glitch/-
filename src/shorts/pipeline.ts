@@ -6,14 +6,16 @@ import { basename, extname, join, resolve } from 'node:path';
 import { analyze } from './analyze';
 import { findOllama, findOnPath, findWhisper, run } from './exec';
 import { checkAudioSync, checkSubtitleSync, checkVideo, formatQa, narrationOverlap, type QaItem } from './qa';
-import { assemble, defaultFontsDir, exportHighlights, layoutFor, renderAudio, renderItem, renderThumbnail, type Framing, type Mode } from './render';
+import { assemble, defaultFontsDir, exportHighlights, layoutFor, renderAudio, renderItem, renderThumbnail, GRADES, GRADE_LABEL, type Framing, type Grade, type Mode, type WmPos } from './render';
+import { SUB_STYLE_LABEL, type SubStyle } from './subtitles';
 import { findFaceModel, loadFaceDetector, trackFaces } from './face';
+import { MOOD_LABEL, pickMusic, storyMood } from './music';
 import { aiScript, applyUserScript, templateMetadata, templateScript, type StoryContext } from './script';
 import { buildBeats, buildTimeline, chooseHook, scoreBeats, selectBeats, assignSections, applyEditPlan, toEditPlan, overlapsUsed, usedRanges, type EditPlan } from './story';
 import { buildAss, buildSrt, collectEvents } from './subtitles';
 import { clock, wrapLines } from './text';
 import { SECTION_LABEL, type Beat, type Metadata, type SectionId, type StoryScript, type Timeline } from './types';
-import { synthesizeNarration, ttsStatus } from './voice';
+import { synthesizeNarration, ttsStatus, type VoiceChoice } from './voice';
 import { writeZip } from './zip';
 
 async function detectFont(): Promise<string> {
@@ -93,6 +95,16 @@ export async function produce(input: string, a: Args, hooks: ProduceHooks = {}):
     `whisper.cpp: ${whisper && whisperModel ? `${whisper} / ${basename(whisperModel)}` : a['dialogue-srt'] ? '사용 안 함 (자막 파일 제공)' : '없음 — 대사 인식 불가'}`,
     `Ollama: ${ollama.detail}`, `TTS: ${tts.detail}`, `자막 글꼴: ${font}`,
   ];
+  const grade = (String(a.grade ?? 'natural') in GRADES ? String(a.grade ?? 'natural') : 'natural') as Grade;
+  const subStyle = (String(a['sub-style'] ?? 'basic') in SUB_STYLE_LABEL ? String(a['sub-style'] ?? 'basic') : 'basic') as SubStyle;
+  let watermark: { file: string; pos: WmPos; opacity: number; size: number } | undefined;
+  if (a.watermark) {
+    const wf = resolve(String(a.watermark));
+    if (!existsSync(wf)) throw new Error('워터마크(로고) 파일이 없습니다: ' + wf);
+    const pos = String(a['watermark-pos'] ?? 'tl') as WmPos;
+    watermark = { file: wf, pos: ['tl', 'tr', 'bl', 'br'].includes(pos) ? pos : 'tl', opacity: Number(a['watermark-opacity'] ?? 0.8), size: Number(a['watermark-size'] ?? 0.16) };
+  }
+  tools.push(`스타일: 색보정 ${GRADE_LABEL[grade]}, 자막 ${SUB_STYLE_LABEL[subStyle]}${watermark ? `, 워터마크 ${basename(watermark.file)}` : ''}`);
   tools.forEach((t) => log('  ' + t));
   if (!tts.ok && !a['narration-dir']) warn('한국어 TTS가 없어 내레이션을 만들 수 없습니다. ' + tts.detail);
   if (!ollama.model && !a['no-ai']) warn(ollama.detail + ' 지금은 원본 대사를 인용하는 기본 문장으로 내레이션과 제목을 씁니다.');
@@ -139,7 +151,7 @@ export async function produce(input: string, a: Args, hooks: ProduceHooks = {}):
   step(4, '한국어 남성 내레이션 생성');
   let narration: Awaited<ReturnType<typeof synthesizeNarration>> = { narration: {}, engine: '없음' };
   if (tts.ok || a['narration-dir']) {
-    narration = await synthesizeNarration({ ffmpeg, ffprobe, work, lines: script.narration, userDir: a['narration-dir'] ? resolve(String(a['narration-dir'])) : undefined, log });
+    narration = await synthesizeNarration({ ffmpeg, ffprobe, work, lines: script.narration, voice: voiceChoice(a), userDir: a['narration-dir'] ? resolve(String(a['narration-dir'])) : undefined, log });
   }
 
   // 길이 맞춤: 속도 1.0~1.2 안에서 목표 길이에 맞도록 장면 수 조정
@@ -210,8 +222,8 @@ export async function produce(input: string, a: Args, hooks: ProduceHooks = {}):
   step(5, '자동 자막 (대사/내레이션 분리)');
   const L9 = layoutFor('9x16', an, framing), L16 = layoutFor('16x9', an);
   const ass9 = join(work, 'subtitles.ass'), ass16 = join(work, 'subtitles_16x9.ass');
-  writeFileSync(ass9, buildAss(tl, L9, font), 'utf8');
-  writeFileSync(ass16, buildAss(tl, L16, font), 'utf8');
+  writeFileSync(ass9, buildAss(tl, L9, font, subStyle), 'utf8');
+  writeFileSync(ass16, buildAss(tl, L16, font, subStyle), 'utf8');
   copyFileSync(ass9, join(outDir, 'subtitles.ass'));
   writeFileSync(join(outDir, 'subtitles.srt'), buildSrt(tl), 'utf8');
   const events = collectEvents(tl);
@@ -224,7 +236,7 @@ export async function produce(input: string, a: Args, hooks: ProduceHooks = {}):
   for (const mode of ['9x16', '16x9'] as Mode[]) tl.items.forEach((_it, i) => { files[mode][i] = join(work, `item_${mode}_${String(i).padStart(2, '0')}.mp4`); jobs.push({ mode, i }); });
   await pool(jobs, Math.max(1, Math.min(4, Math.floor(availableParallelism() / 2))), async ({ mode, i }) => {
     if (hooks.cancelled?.()) throw new Cancelled();
-    await renderItem(ffmpeg, src, tl.items[i], mode, an, files[mode][i], framing);
+    await renderItem(ffmpeg, src, tl.items[i], mode, an, files[mode][i], framing, grade);
     hooks.progress?.(++doneJobs / jobs.length, `조각 ${doneJobs}/${jobs.length}`);
   });
   log(`  조각 ${jobs.length}개 완료`);
@@ -233,13 +245,27 @@ export async function produce(input: string, a: Args, hooks: ProduceHooks = {}):
   const mix = join(work, 'mix.wav');
   const narrationWav = join(outDir, 'narration.wav');
   if (a.bgm && !existsSync(resolve(String(a.bgm)))) throw new Error('배경음악 파일이 없습니다: ' + a.bgm);
-  const audio = await renderAudio({ ffmpeg, src, tl, segs: an.segments, info: an, work, bgm: a.bgm ? resolve(String(a.bgm)) : undefined, out: mix, narrationOut: narrationWav });
+  let bgmFile = a.bgm ? resolve(String(a.bgm)) : undefined;
+  let bgmLicense = a['bgm-license'] as string | undefined;
+  if (!bgmFile && a['music-dir']) {
+    // 내 음원 폴더: 고른 장면들의 대사로 분위기를 정하고 맞는 곡 선택 (여러 편이면 편마다 다른 곡)
+    const mood = storyMood([hook.text, ...picked.map((b) => b.text)].join(' '));
+    const seed = a.episode ? Number(String(a.episode).split('/')[0]) - 1 : 0;
+    const m = pickMusic(resolve(String(a['music-dir'])), mood, seed);
+    if (m) {
+      bgmFile = m.file;
+      bgmLicense = m.license ?? undefined;
+      log(`  배경음악: 이야기 분위기 "${MOOD_LABEL[mood]}" → ${basename(m.file)}${m.mood ? '' : ' (분위기 태그 없는 곡)'}`);
+      if (!m.license) warn(`배경음악 ${basename(m.file)}의 라이선스 파일(같은 이름 .txt 또는 라이선스.txt)이 없습니다. 사용 권한을 꼭 확인하세요.`);
+    } else warn('음원 폴더에 음악 파일이 없어 직접 합성한 음악을 씁니다: ' + a['music-dir']);
+  }
+  const audio = await renderAudio({ ffmpeg, src, tl, segs: an.segments, info: an, work, bgm: bgmFile, out: mix, narrationOut: narrationWav });
   audio.notes.forEach(warn);
 
   step(8, '최종 렌더링 (9:16 쇼츠 + 16:9 유튜브)');
   const out9 = join(outDir, 'shorts_9x16.mp4'), out16 = join(outDir, 'youtube_16x9.mp4');
-  await assemble({ ffmpeg, tl, itemFiles: files['9x16'], audio: mix, ass: ass9, fontsDir, out: out9, work });
-  await assemble({ ffmpeg, tl, itemFiles: files['16x9'], audio: mix, ass: ass16, fontsDir, out: out16, work });
+  await assemble({ ffmpeg, tl, itemFiles: files['9x16'], audio: mix, ass: ass9, fontsDir, out: out9, work, watermark });
+  await assemble({ ffmpeg, tl, itemFiles: files['16x9'], audio: mix, ass: ass16, fontsDir, out: out16, work, watermark });
   log('  ' + out9 + '\n  ' + out16);
 
   step(9, '하이라이트 클립과 썸네일');
@@ -252,13 +278,13 @@ export async function produce(input: string, a: Args, hooks: ProduceHooks = {}):
     const assFile = join(work, `thumb_${k + 1}.ass`);
     writeFileSync(assFile, thumbAss(text, font, framing === 'face' ? Math.min(L9.videoTop, 380) : L9.videoTop), 'utf8');
     const at = thumbs[k] ?? thumbs[0];
-    await renderThumbnail({ ffmpeg, src, info: an, at, ass: assFile, fontsDir, out: join(thumbDir, `thumb_${k + 1}.jpg`), work, framing, faceX: faceXAt(tl, at) });
+    await renderThumbnail({ ffmpeg, src, info: an, at, ass: assFile, fontsDir, out: join(thumbDir, `thumb_${k + 1}.jpg`), work, framing, faceX: faceXAt(tl, at), grade });
   }
   copyFileSync(join(thumbDir, 'thumb_1.jpg'), join(outDir, 'thumbnail.jpg'));
 
   step(10, '유튜브 업로드 자료');
   writeTexts(outDir, meta);
-  writeFileSync(join(outDir, 'copyright_check.txt'), copyrightText({ src, rights: String(a.rights ?? 'unknown'), credit: a.credit as string | undefined, bgm: a.bgm as string | undefined, bgmLicense: a['bgm-license'] as string | undefined, tts: narration.engine, font }), 'utf8');
+  writeFileSync(join(outDir, 'copyright_check.txt'), copyrightText({ src, rights: String(a.rights ?? 'unknown'), credit: a.credit as string | undefined, bgm: bgmFile, bgmLicense, tts: narration.engine, font }), 'utf8');
   writeFileSync(join(outDir, 'capcut_guide.txt'), capcutGuide(tl, clips, font), 'utf8');
 
   step(11, '완성 영상 검사 (재생, 길이, 자막 싱크, 음성 상태)');
@@ -309,6 +335,13 @@ function faceXAt(tl: Timeline, at: number): number | undefined {
   if (!it?.faceKeys) return undefined;
   const t = it.freeze + (at - it.srcStart) / it.speed;
   return it.faceKeys.reduce((a, b) => (Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a)).x;
+}
+
+/** 명령줄·스튜디오 인자 → 목소리 선택 */
+export function voiceChoice(a: Args): VoiceChoice {
+  const g = String(a['voice-gender'] ?? 'male');
+  const pitch = String(a['voice-pitch'] ?? '');
+  return { gender: g === 'female' ? 'female' : 'male', pitch: ['deep', 'low', 'natural'].includes(pitch) ? (pitch as VoiceChoice['pitch']) : undefined, speed: a['voice-speed'] ? Number(a['voice-speed']) : undefined };
 }
 
 function pickThumbFrames(tl: Timeline, picked: Beat[]): number[] {

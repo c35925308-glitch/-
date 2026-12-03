@@ -38,17 +38,28 @@ export interface StudioSettings {
   ollamaModel: string;
   bgm: string;
   bgmLicense: string;
+  musicDir: string;
   font: string;
   whisperBin: string;
   whisperModel: string;
   syncCheck: boolean;
   /** 세로 화면: auto(얼굴이 충분하면 얼굴 중심) / face / blur */
   framing: 'auto' | 'face' | 'blur';
+  grade: 'natural' | 'warm' | 'cool' | 'film';
+  subStyle: 'basic' | 'variety' | 'cinema';
+  watermark: string;
+  watermarkPos: 'tl' | 'tr' | 'bl' | 'br';
+  watermarkOpacity: number;
+  watermarkSize: number;
+  voiceGender: 'male' | 'female';
+  voicePitch: '' | 'deep' | 'low' | 'natural';
+  voiceSpeed: number;
 }
 
 export const DEFAULT_SETTINGS: StudioSettings = {
   outputRoot: '', duration: 60, useAi: true, ollamaUrl: 'http://127.0.0.1:11434', ollamaModel: 'exaone3.5:7.8b',
-  bgm: '', bgmLicense: '', font: '', whisperBin: '', whisperModel: '', syncCheck: true, framing: 'auto',
+  bgm: '', bgmLicense: '', musicDir: '', font: '', whisperBin: '', whisperModel: '', syncCheck: true, framing: 'auto',
+  grade: 'natural', subStyle: 'basic', watermark: '', watermarkPos: 'tl', watermarkOpacity: 0.8, watermarkSize: 0.16, voiceGender: 'male', voicePitch: '', voiceSpeed: 0.97,
 };
 
 export interface ToolStatus { name: string; ok: boolean; detail: string; required: boolean }
@@ -63,8 +74,12 @@ export function jobArgs(s: StudioSettings, v: Pick<VideoRow, 'rights' | 'credit'
   if (v.credit) a.credit = v.credit;
   if (!s.useAi) a['no-ai'] = true;
   if (!s.syncCheck) a['skip-sync-check'] = true;
-  if (s.bgm) { a.bgm = s.bgm; if (s.bgmLicense) a['bgm-license'] = s.bgmLicense; }
+  if (s.bgm) { a.bgm = s.bgm; if (s.bgmLicense) a['bgm-license'] = s.bgmLicense; } else if (s.musicDir) a['music-dir'] = s.musicDir;
   if (s.font) a.font = s.font;
+  a.grade = s.grade; a['sub-style'] = s.subStyle;
+  if (s.watermark) { a.watermark = s.watermark; a['watermark-pos'] = s.watermarkPos; a['watermark-opacity'] = String(s.watermarkOpacity); a['watermark-size'] = String(s.watermarkSize); }
+  a['voice-gender'] = s.voiceGender; a['voice-speed'] = String(s.voiceSpeed);
+  if (s.voicePitch) a['voice-pitch'] = s.voicePitch;
   if (s.whisperBin) a.whisper = s.whisperBin;
   if (s.whisperModel) a['whisper-model'] = s.whisperModel;
   return a;

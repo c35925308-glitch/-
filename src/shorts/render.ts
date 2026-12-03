@@ -28,9 +28,20 @@ export function layoutFor(mode: Mode, info: MediaInfo, framing: Framing = 'blur'
 }
 
 /** 영화 같은 자연스러운 색감 (과한 필터 없이 대비·채도·선명도만 살짝) */
-const GRADE = 'eq=contrast=1.06:saturation=1.05:gamma=0.98,unsharp=5:5:0.35:5:5:0';
+const SHARP = 'unsharp=5:5:0.35:5:5:0';
+const GRADE = 'eq=contrast=1.06:saturation=1.05:gamma=0.98,' + SHARP;
+/** 색보정 프리셋: 자연 / 따뜻함 / 차가움 / 영화톤 */
+export type Grade = 'natural' | 'warm' | 'cool' | 'film';
+export const GRADES: Record<Grade, string> = {
+  natural: GRADE,
+  warm: 'eq=contrast=1.05:saturation=1.08:gamma=0.98,colorbalance=rs=0.04:gs=0.01:bs=-0.04:rm=0.03:bm=-0.03:rh=0.02:bh=-0.02,' + SHARP,
+  cool: 'eq=contrast=1.06:saturation=0.97:gamma=0.98,colorbalance=rs=-0.03:bs=0.05:rm=-0.02:bm=0.03:bh=0.02,' + SHARP,
+  film: 'eq=contrast=1.12:saturation=0.88:gamma=0.96,colorbalance=rs=0.03:bs=-0.03:rh=-0.02:bh=0.04,vignette=angle=PI/5,' + SHARP,
+};
+export const GRADE_LABEL: Record<Grade, string> = { natural: '자연', warm: '따뜻함', cool: '차가움', film: '영화톤' };
 
-function itemVideoFilter(it: TimelineItem, mode: Mode, L: ReturnType<typeof layoutFor>, info: MediaInfo): string {
+function itemVideoFilter(it: TimelineItem, mode: Mode, L: ReturnType<typeof layoutFor>, info: MediaInfo, grade: Grade = 'natural'): string {
+  const GRADE = GRADES[grade] ?? GRADES.natural;
   const n = Math.round(it.outDuration * FPS);
   const D = Math.max(0.1, it.outDuration).toFixed(3);
   const head = [`setpts=(PTS-STARTPTS)/${it.speed}`, `fps=${FPS}`];
@@ -65,12 +76,12 @@ function itemVideoFilter(it: TimelineItem, mode: Mode, L: ReturnType<typeof layo
   ].join(';');
 }
 
-export async function renderItem(ffmpeg: string, src: string, it: TimelineItem, mode: Mode, info: MediaInfo, out: string, framing: Framing = 'blur') {
+export async function renderItem(ffmpeg: string, src: string, it: TimelineItem, mode: Mode, info: MediaInfo, out: string, framing: Framing = 'blur', grade: Grade = 'natural') {
   const L = layoutFor(mode, info, framing);
   const span = Math.max(0.05, it.srcEnd - it.srcStart);
   await mustRun(`조각 ${it.index + 1} 렌더링(${mode})`, ffmpeg, [
     '-y', '-v', 'error', '-ss', it.srcStart.toFixed(3), '-t', (span + 0.1).toFixed(3), '-i', src,
-    '-filter_complex', itemVideoFilter(it, mode, L, info), '-map', '[v]', '-an',
+    '-filter_complex', itemVideoFilter(it, mode, L, info, grade), '-map', '[v]', '-an',
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '16', '-pix_fmt', 'yuv420p', '-r', String(FPS), out,
   ]);
 }
@@ -214,11 +225,15 @@ export function defaultFontsDir(): string | null {
 
 export async function assemble(opts: {
   ffmpeg: string; tl: Timeline; itemFiles: string[]; audio: string; ass: string; fontsDir: string | null; out: string; work: string;
+  /** 채널 로고·워터마크 (PNG 권장). pos: tl/tr/bl/br, opacity 0~1, size: 화면 폭 대비 */
+  watermark?: { file: string; pos: WmPos; opacity: number; size: number };
 }) {
   const { tl } = opts;
   const args = ['-y', '-v', 'error'];
   for (const f of opts.itemFiles) args.push('-i', f);
   args.push('-i', opts.audio);
+  const wmIdx = opts.itemFiles.length + 1;
+  if (opts.watermark) args.push('-loop', '1', '-i', opts.watermark.file);
   const f: string[] = [];
   // 모든 조각의 시간 기준을 맞춰야 전환 필터가 동작한다
   tl.items.forEach((_it, i) => f.push(`[${i}:v]setpts=PTS-STARTPTS,fps=${FPS},settb=AVTB,format=yuv420p[i${i}]`));
@@ -233,6 +248,7 @@ export async function assemble(opts: {
   // 마지막 1초 서서히 어두워지며 끝
   f.push(`${cur}fade=t=out:st=${Math.max(0, tl.duration - 1).toFixed(3)}:d=1[fin]`);
   cur = '[fin]';
+  if (opts.watermark) { f.push(watermarkFilter(cur, wmIdx, opts.watermark, basename(opts.out).startsWith('youtube') ? [1920, 1080] : [1080, 1920])); cur = '[wmv]'; }
   // 자막 파일은 작업 폴더 기준 상대 경로로 (Windows 경로 문제 회피)
   const fonts = opts.fontsDir ? `:fontsdir='${filterPath(opts.fontsDir)}'` : '';
   f.push(`${cur}ass='${filterPath(basename(opts.ass))}'${fonts},format=yuv420p[v]`);
@@ -241,6 +257,20 @@ export async function assemble(opts: {
   await mustRun('최종 영상 렌더링', opts.ffmpeg, [...args, '-filter_complex_script', graph, '-map', '[v]', '-map', `${opts.itemFiles.length}:a`,
     '-c:v', 'libx264', '-preset', 'medium', '-crf', '19', '-maxrate', basename(opts.out).startsWith('youtube') ? '16M' : '12M', '-bufsize', '24M', '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-r', String(FPS),
     '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-t', tl.duration.toFixed(3), '-movflags', '+faststart', opts.out], { cwd: opts.work });
+}
+
+export type WmPos = 'tl' | 'tr' | 'bl' | 'br';
+/** 워터마크 위치: 쇼츠(세로)는 오른쪽 버튼·아래 설명 영역을 피해 위쪽에 둔다 */
+export function watermarkFilter(cur: string, idx: number, wm: { pos: WmPos; opacity: number; size: number }, [W, H]: [number, number]): string {
+  const vertical0 = H > W;
+  const w = Math.round((W * Math.min(0.4, Math.max(0.05, wm.size)) * (vertical0 ? 1 : 0.6)) / 2) * 2;
+  const m = Math.round(W * 0.035);
+  const vertical = H > W;
+  const top = vertical ? Math.round(H * 0.07) : m, bottom = vertical ? Math.round(H * 0.2) : m;
+  const x = wm.pos.endsWith('l') ? String(m) : `W-w-${vertical ? Math.round(W * 0.16) : m}`;
+  const y = wm.pos.startsWith('t') ? String(top) : `H-h-${bottom}`;
+  const a = Math.min(1, Math.max(0.1, wm.opacity)).toFixed(2);
+  return `[${idx}:v]scale=${w}:-2,format=rgba,colorchannelmixer=aa=${a}[wm];${cur}[wm]overlay=${x}:${y}:shortest=1:format=auto[wmv]`;
 }
 
 /** 장면별 원본 클립 (CapCut에서 직접 편집할 때 사용) */
@@ -260,10 +290,10 @@ export async function exportHighlights(ffmpeg: string, src: string, tl: Timeline
 const fmt = (s: number) => `${String(Math.floor(s / 60)).padStart(2, '0')}m${String(Math.floor(s % 60)).padStart(2, '0')}s`;
 
 /** 썸네일: 원본 장면 한 프레임 + 큰 문구 (9:16) */
-export async function renderThumbnail(opts: { ffmpeg: string; src: string; info: MediaInfo; at: number; ass: string; fontsDir: string | null; out: string; work: string; framing?: Framing; faceX?: number }) {
+export async function renderThumbnail(opts: { ffmpeg: string; src: string; info: MediaInfo; at: number; ass: string; fontsDir: string | null; out: string; work: string; framing?: Framing; faceX?: number; grade?: Grade }) {
   const L = layoutFor('9x16', opts.info, opts.framing);
   const it = { index: 0, srcStart: opts.at, srcEnd: opts.at + 0.2, speed: 1, freeze: 0, outDuration: 1 / FPS, zoom: false, faceKeys: opts.faceX !== undefined ? [{ t: 0, x: opts.faceX }] : undefined } as TimelineItem;
   const fonts = opts.fontsDir ? `:fontsdir='${filterPath(opts.fontsDir)}'` : '';
-  const g = itemVideoFilter(it, '9x16', L, opts.info).replace(/\[v\]$/, '[pre]') + `;[pre]ass='${filterPath(basename(opts.ass))}'${fonts}[v]`;
+  const g = itemVideoFilter(it, '9x16', L, opts.info, opts.grade).replace(/\[v\]$/, '[pre]') + `;[pre]ass='${filterPath(basename(opts.ass))}'${fonts}[v]`;
   await mustRun('썸네일 만들기', opts.ffmpeg, ['-y', '-v', 'error', '-ss', opts.at.toFixed(3), '-i', opts.src, '-filter_complex', g, '-map', '[v]', '-frames:v', '1', '-q:v', '2', opts.out], { cwd: opts.work });
 }

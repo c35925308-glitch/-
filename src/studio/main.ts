@@ -1,6 +1,6 @@
 // ASTRA DRAMA STUDIO – Electron 메인 프로세스
 // 드라마 영상 제작 전용 독립 프로그램. 데이터는 %APPDATA%\ASTRA DRAMA STUDIO 에만 저장한다 (다른 프로그램 데이터 변경 없음).
-import { app, BrowserWindow, dialog, ipcMain, protocol, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, protocol, shell } from 'electron';
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { Readable } from 'node:stream';
 import { extname, join } from 'node:path';
@@ -10,7 +10,12 @@ import { checkMedia, collectVideos, makeProxy, needsProxy, thumbnail } from './m
 import { addToolsToPath, toolStatus } from './tools';
 import { findOnPath } from '../shorts/exec';
 import { loadEdit, type EditInput } from './edit';
+import { ITEMS, installItem } from './installer';
+import { findWhisper } from '../shorts/exec';
+import { jobDetails, setThumbnail, exportCapcut, cleanCache } from './results';
 import { synthesizeNarration } from '../shorts/voice';
+import { voiceChoice } from '../shorts/pipeline';
+import { jobArgs } from './types';
 import { mkdtempSync, mkdirSync as mkdirP } from 'node:fs';
 import { VIDEO_EXTS, type ImportResult, type Rights, type StudioSettings } from './types';
 
@@ -156,12 +161,42 @@ function registerIpc() {
     const t = String(text ?? '').trim().slice(0, 200);
     if (!t) throw new Error('문장을 입력하세요.');
     const work = mkdtempSync(join(CACHE, 'tts-'));
-    const r = await synthesizeNarration({ ffmpeg: tool('ffmpeg'), ffprobe: tool('ffprobe'), work, lines: { climax: t }, log: () => {} });
+    const r = await synthesizeNarration({ ffmpeg: tool('ffmpeg'), ffprobe: tool('ffprobe'), work, lines: { climax: t }, voice: voiceChoice(jobArgs(db.settings(), { rights: 'own', credit: '' }, '', TOOLS)), log: () => {} });
     const f = r.narration.climax?.file;
     if (!f) throw new Error('내레이션 음성을 만들지 못했습니다.');
     return { url: mediaUrl(f), duration: r.narration.climax!.duration, engine: r.engine };
   });
   h('edit:rerender', (id: number, input: EditInput) => queue.enqueueEdit(id, input));
+  // ── AI 도구 설치 도우미 ──
+  const installing = new Map<string, AbortController>();
+  h('install:items', () => {
+    const wh = findWhisper([TOOLS]);
+    return ITEMS.map((it) => ({
+      ...it,
+      supported: !it.platforms || it.platforms.includes(process.platform),
+      installed: it.id === 'whisper-bin' ? !!wh.bin : it.url && it.id.startsWith('whisper-') ? existsSync(join(TOOLS, it.url.split('/').pop()!)) : false,
+      running: installing.has(it.id),
+    }));
+  });
+  h('install:run', async (id: string) => {
+    if (installing.has(id)) throw new Error('이미 내려받는 중입니다.');
+    const ac = new AbortController();
+    installing.set(id, ac);
+    try {
+      const s = db.settings();
+      return await installItem(id, { toolsDir: TOOLS, ollamaUrl: s.ollamaUrl, ollamaModel: s.ollamaModel, signal: ac.signal, onProgress: (p) => send('install:progress', p) });
+    } finally { installing.delete(id); }
+  });
+  h('install:cancel', (id: string) => { installing.get(id)?.abort(); return true; });
+  h('install:ollama-site', () => shell.openExternal('https://ollama.com/download'));
+
+  // ── 결과 화면 ──
+  h('jobs:details', (id: number) => { const j = db.job(id); if (!j) throw new Error('작업 없음'); const d = jobDetails(j.out_dir); return { ...d, thumbs: d.thumbs.map((t) => (t ? mediaUrl(t) : null)) }; });
+  h('jobs:set-thumbnail', (id: number, k: number) => { const j = db.job(id); if (!j) throw new Error('작업 없음'); return mediaUrl(setThumbnail(j.out_dir, k)) + '&t=' + Date.now(); });
+  h('jobs:capcut', async (id: number) => { const j = db.job(id); if (!j) throw new Error('작업 없음'); const dir = exportCapcut(j.out_dir); await shell.openPath(dir); return dir; });
+  h('clip:write', (text: string) => { clipboard.writeText(String(text ?? '')); return true; });
+  h('cache:clean', () => cleanCache(CACHE, queue.outputRoot(), db.jobs().filter((j) => j.status === 'running' || j.status === 'queued').map((j) => j.out_dir)));
+
   h('settings:get', () => ({ ...db.settings(), outputRoot: queue.outputRoot() }));
   h('settings:save', (s: Partial<StudioSettings>) => db.saveSettings(s));
   h('settings:pick', async (kind: 'dir' | 'file') => {

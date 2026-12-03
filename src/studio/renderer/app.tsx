@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Editor } from './editor';
+import { Installer, ResultDetails } from './panels';
 import { JOB_STATUS_LABEL, RIGHTS_LABEL, type ImportResult, type JobEvent, type JobRow, type Rights, type StudioSettings, type ToolStatus, type VideoRow } from '../types';
 
 declare global {
@@ -35,6 +36,7 @@ function App() {
   const [logs, setLogs] = useState<Record<number, string[]>>({});
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [editJob, setEditJob] = useState<JobRow | null>(null);
+  const [installOpen, setInstallOpen] = useState(false);
 
   const say = useCallback((s: string) => { setToast(s); setTimeout(() => setToast((t) => (t === s ? '' : t)), 6000); }, []);
   const reload = useCallback(async () => { setVideos(await api.invoke<VideoRow[]>('videos:list')); setJobs(await api.invoke<JobRow[]>('jobs:list')); }, []);
@@ -91,6 +93,7 @@ function App() {
           {tools.map((t) => <span key={t.name} className={'chip ' + (t.ok ? 'ok' : t.required ? 'bad' : 'no')} title={t.detail}>{t.ok ? '●' : '○'} {t.name}</span>)}
         </div>
         <button onClick={() => void refreshTools()}>도구 다시 확인</button>
+        <button onClick={() => setInstallOpen(true)}>AI 도구 설치</button>
         <button onClick={() => void api.invoke('tools:open-dir')}>도구 폴더</button>
         <button onClick={() => setSettingsOpen(true)}>설정</button>
       </header>
@@ -135,11 +138,12 @@ function App() {
             {!jobs.length && <div className="empty">아직 제작한 영상이 없습니다.</div>}
             {jobs.map((j) => <JobCard key={j.id} j={j} name={videos.find((v) => v.id === j.video_id)?.name ?? `영상 #${j.video_id}`} sel={j.id === jobSel}
               onSel={async () => { setJobSel(j.id); if (!logs[j.id]) { const ls = await api.invoke<Array<{ line: string }>>('jobs:logs', j.id); setLogs((l) => ({ ...l, [j.id]: ls.map((x) => x.line) })); } }}
-              logs={j.id === jobSel ? logs[j.id] ?? [] : null} onEdit={() => setEditJob(j)} />)}
+              logs={j.id === jobSel ? logs[j.id] ?? [] : null} onEdit={() => setEditJob(j)} say={say} />)}
           </div>
         </section>
       </main>
       {startIds && <StartDialog ids={startIds} videos={videos} onCancel={() => setStartIds(null)} onStart={(c, d) => void doStart(startIds, c, d)} />}
+      {installOpen && <Installer onClose={() => { setInstallOpen(false); void refreshTools(); }} />}
       {editJob && <Editor job={editJob} onClose={() => setEditJob(null)} onStarted={(j) => { setEditJob(null); setJobSel(j.id); say('편집한 내용으로 새 버전 제작을 시작했습니다.'); void reload(); }} />}
       {settingsOpen && <Settings onClose={() => { setSettingsOpen(false); void refreshTools(); }} />}
       {toast && <div className="toast" role="status">{toast}</div>}
@@ -202,7 +206,7 @@ function VideoDetail({ v, onStart, say, reload, onRemoved }: { v: VideoRow; onSt
   );
 }
 
-function JobCard({ j, name, sel, onSel, logs, onEdit }: { j: JobRow; name: string; sel: boolean; onSel: () => void; logs: string[] | null; onEdit: () => void }) {
+function JobCard({ j, name, sel, onSel, logs, onEdit, say }: { j: JobRow; name: string; sel: boolean; onSel: () => void; logs: string[] | null; onEdit: () => void; say: (s: string) => void }) {
   const series = useMemo(() => { try { return (JSON.parse(j.options) as { series?: { index: number; total: number }; duration?: number }); } catch { return {}; } }, [j.options]);
   const editFrom = useMemo(() => { try { return (JSON.parse(j.options) as { edit?: { from: number } }).edit?.from ?? null; } catch { return null; } }, [j.options]);
   const [res, setRes] = useState<{ shorts: string | null; youtube: string | null; thumbnail: string | null } | null>(null);
@@ -227,6 +231,7 @@ function JobCard({ j, name, sel, onSel, logs, onEdit }: { j: JobRow; name: strin
         </div>
       </div>
       {sel && res && <div className="results">{res.shorts && <video src={res.shorts} controls />}{res.thumbnail && <img src={res.thumbnail} alt="썸네일" style={{ width: 120, borderRadius: 6 }} />}</div>}
+      {sel && j.status === 'done' && <ResultDetails jobId={j.id} say={say} />}
       {sel && logs && <div className="log" ref={logRef}>{logs.join('\n') || '기록 없음'}</div>}
     </>
   );
@@ -267,11 +272,12 @@ function StartDialog({ ids, videos, onCancel, onStart }: { ids: number[]; videos
 
 function Settings({ onClose }: { onClose: () => void }) {
   const [s, setS] = useState<StudioSettings | null>(null);
+  const [cleaned, setCleaned] = useState('');
   useEffect(() => { void api.invoke<StudioSettings>('settings:get').then(setS); }, []);
   const set = <K extends keyof StudioSettings>(k: K, v: StudioSettings[K]) => setS((x) => (x ? { ...x, [k]: v } : x));
   const pick = async (k: keyof StudioSettings, kind: 'dir' | 'file') => { const p = await api.invoke<string | null>('settings:pick', kind); if (p) set(k, p as never); };
   const fields = useMemo(() => [
-    ['outputRoot', '결과 저장 폴더', 'dir'], ['bgm', '배경음악 파일 (비우면 직접 합성한 음악 — 저작권 문제 없음)', 'file'], ['bgmLicense', '배경음악 출처·라이선스', null],
+    ['outputRoot', '결과 저장 폴더', 'dir'], ['bgm', '배경음악 파일 (비우면 직접 합성한 음악 — 저작권 문제 없음)', 'file'], ['bgmLicense', '배경음악 출처·라이선스', null], ['musicDir', '내 음원 폴더 (배경음악 파일을 비웠을 때 분위기에 맞춰 자동 선택. 폴더·파일 이름에 긴장/슬픔/밝음, 라이선스는 같은 이름 .txt 또는 라이선스.txt)', 'dir'],
     ['font', '자막 글꼴 (비우면 맑은 고딕)', null], ['whisperBin', 'whisper-cli 실행 파일 (비우면 자동 찾기)', 'file'], ['whisperModel', 'whisper 모델 ggml-*.bin (비우면 자동 찾기)', 'file'],
     ['ollamaUrl', 'Ollama 주소', null], ['ollamaModel', 'Ollama 모델', null],
   ] as Array<[keyof StudioSettings, string, 'dir' | 'file' | null]>, []);
@@ -288,6 +294,36 @@ function Settings({ onClose }: { onClose: () => void }) {
           <option value="face">항상 얼굴 중심 (화면 가득, 양옆은 잘림)</option>
           <option value="blur">원본 전체 + 흐린 배경 (잘림 없음)</option>
         </select>
+        <label>색보정</label>
+        <select value={s.grade} onChange={(e) => set('grade', e.target.value as StudioSettings['grade'])} aria-label="색보정">
+          <option value="natural">자연 (기본)</option><option value="warm">따뜻함</option><option value="cool">차가움</option><option value="film">영화톤 (대비↑, 채도↓, 가장자리 어둡게)</option>
+        </select>
+        <label>자막 스타일</label>
+        <select value={s.subStyle} onChange={(e) => set('subStyle', e.target.value as StudioSettings['subStyle'])} aria-label="자막 스타일">
+          <option value="basic">기본 (흰 글자, 강조 노랑)</option><option value="variety">예능형 (크고 두꺼운 테두리, 강조 분홍)</option><option value="cinema">영화형 (작고 얇게, 그림자)</option>
+        </select>
+        <label>내레이션 목소리</label>
+        <div className="row">
+          <select value={s.voiceGender} onChange={(e) => set('voiceGender', e.target.value as StudioSettings['voiceGender'])} aria-label="목소리 성별">
+            <option value="male">남성</option><option value="female">여성 (설치된 한국어 여성 음성)</option>
+          </select>
+          <select value={s.voicePitch} onChange={(e) => set('voicePitch', e.target.value as StudioSettings['voicePitch'])} aria-label="목소리 높낮이">
+            <option value="">높낮이 자동</option><option value="deep">중저음</option><option value="low">약간 낮게</option><option value="natural">원래 높이</option>
+          </select>
+          말 속도 <input type="number" step={0.01} min={0.85} max={1.15} value={s.voiceSpeed} onChange={(e) => set('voiceSpeed', Number(e.target.value))} style={{ width: 70 }} aria-label="말 속도" />배
+        </div>
+        <label>채널 로고·워터마크 (PNG 권장, 비우면 없음)</label>
+        <div className="row">
+          <input type="text" value={s.watermark} onChange={(e) => set('watermark', e.target.value)} style={{ flex: 1 }} aria-label="워터마크 파일" />
+          <button onClick={() => void pick('watermark', 'file')}>찾기</button>
+        </div>
+        {s.watermark && <div className="row" style={{ marginTop: 6 }}>
+          <select value={s.watermarkPos} onChange={(e) => set('watermarkPos', e.target.value as StudioSettings['watermarkPos'])} aria-label="워터마크 위치">
+            <option value="tl">왼쪽 위</option><option value="tr">오른쪽 위</option><option value="bl">왼쪽 아래</option><option value="br">오른쪽 아래</option>
+          </select>
+          투명도 <input type="number" step={0.05} min={0.1} max={1} value={s.watermarkOpacity} onChange={(e) => set('watermarkOpacity', Number(e.target.value))} style={{ width: 64 }} aria-label="워터마크 투명도" />
+          크기 <input type="number" step={0.01} min={0.05} max={0.4} value={s.watermarkSize} onChange={(e) => set('watermarkSize', Number(e.target.value))} style={{ width: 64 }} aria-label="워터마크 크기" />(화면 폭 대비)
+        </div>}
         <label className="row"><input type="checkbox" checked={s.useAi} onChange={(e) => set('useAi', e.target.checked)} /> Ollama로 내레이션·제목 작성 (무료 로컬 AI, 유료 API 사용 안 함)</label>
         <label className="row"><input type="checkbox" checked={s.syncCheck} onChange={(e) => set('syncCheck', e.target.checked)} /> 완성 영상 재인식으로 자막 싱크 검사 (whisper.cpp 필요)</label>
         {fields.map(([k, label, kind]) => (
@@ -296,6 +332,8 @@ function Settings({ onClose }: { onClose: () => void }) {
             <div className="row"><input type="text" value={String(s[k] ?? '')} onChange={(e) => set(k, e.target.value as never)} style={{ flex: 1 }} />{kind && <button onClick={() => void pick(k, kind)}>찾기</button>}</div>
           </div>
         ))}
+        <label>저장 공간</label>
+        <div className="row"><button onClick={async () => { const r = await api.invoke<{ freedMB: number; removed: number }>('cache:clean'); setCleaned(`${r.removed}개 정리, ${r.freedMB}MB 확보 (원본·완성 결과물은 그대로)`); }}>캐시·작업 폴더 정리</button><span className="meta">{cleaned || '썸네일·미리보기 사본·미리 듣기 음성, 실패한 작업의 남은 _work 폴더만 지웁니다'}</span></div>
         <div className="row" style={{ marginTop: 16, justifyContent: 'flex-end' }}>
           <button onClick={onClose}>취소</button>
           <button className="primary" onClick={async () => { await api.invoke('settings:save', s); onClose(); }}>저장</button>

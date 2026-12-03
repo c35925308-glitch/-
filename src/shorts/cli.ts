@@ -19,6 +19,7 @@ const HELP = `ASTRA DRAMA SHORTS AI – 드라마 쇼츠 자동 제작
   --script <파일>          고친 내레이션 대본(narration_script.json)으로 다시 만들기
   --narration-dir <폴더>   직접 녹음한 내레이션 (setup.wav, conflict.wav, rising.wav, climax.wav, ending.wav)
   --bgm <파일>             배경음악 파일 (사용 권한이 확인된 무료 음원만). 없으면 직접 합성한 저음 음악 사용
+  --music-dir <폴더>       내 음원 폴더: 이야기 분위기(긴장/슬픔/밝음)에 맞는 곡을 자동 선택 (폴더·파일 이름에 분위기 단어)
   --bgm-license "<내용>"   배경음악 출처와 라이선스 (copyright_check.txt에 기록)
   --font "<글꼴>"          자막 글꼴 (기본: Windows 맑은 고딕, Linux 나눔고딕)
   --whisper <파일>         whisper-cli 실행 파일 경로
@@ -28,6 +29,11 @@ const HELP = `ASTRA DRAMA SHORTS AI – 드라마 쇼츠 자동 제작
   --no-ai                  Ollama를 쓰지 않음
   --skip-sync-check        완성 영상 재인식(자막 싱크 검사) 생략
   --threads <n>            whisper 스레드 수
+  --grade <색감>           natural(자연, 기본) | warm(따뜻함) | cool(차가움) | film(영화톤)
+  --sub-style <자막>       basic(기본) | variety(예능형) | cinema(영화형)
+  --watermark <이미지>     채널 로고·워터마크 (PNG 권장)  --watermark-pos tl|tr|bl|br  --watermark-opacity 0.8  --watermark-size 0.16
+  --voice-gender <성별>    male(기본) | female (설치된 한국어 음성 중 선택)
+  --voice-pitch <높낮이>   deep | low | natural    --voice-speed <배속> 0.85~1.15
   --framing <방식>         세로 화면: auto(기본, 얼굴이 충분히 보이면 얼굴 중심) | face(항상 얼굴 중심) | blur(원본 전체+흐린 배경)
   --face-model <파일>      얼굴 인식 ONNX 모델 (기본 assets/models/face_rfb640.onnx)
 `;

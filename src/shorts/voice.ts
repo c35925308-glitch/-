@@ -21,14 +21,26 @@ async function duration(ffprobe: string, file: string): Promise<number> {
   return Number(r.stdout.trim());
 }
 
+export interface VoiceChoice { gender?: 'male' | 'female'; pitch?: 'deep' | 'low' | 'natural'; speed?: number }
+
+/** 원하는 성별의 한국어 음성 이름 (없으면 빈 문자열 = 기본 선택) */
+async function pickVoiceName(engine: TtsEngine, gender: 'male' | 'female'): Promise<string> {
+  const ko = (await engine.listVoices()).filter((x) => x.culture.toLowerCase().startsWith('ko'));
+  const want = gender === 'female' ? 'Female' : 'Male';
+  return ko.find((x) => x.gender === want && x.engine === 'sapi')?.name ?? ko.find((x) => x.gender === want)?.name ?? '';
+}
+
 export async function synthesizeNarration(opts: {
   ffmpeg: string; ffprobe: string; work: string; lines: Partial<Record<SectionId, string>>;
   /** 사용자가 직접 녹음하거나 CapCut 등에서 만든 음성 (setup.wav, climax.mp3 …) */
   userDir?: string;
+  /** 목소리: 성별(설치된 음성 중 선택), 높낮이, 말 속도(0.85~1.15) */
+  voice?: VoiceChoice;
   log: (s: string) => void;
 }): Promise<{ narration: Partial<Record<SectionId, Narration>>; engine: string }> {
   const engine = new TtsEngine();
-  const voice = { ttsEngine: 'auto', voiceName: '', pitchPreset: 'deep', pitchMethod: 'psola', speed: 0.97 } as unknown as VoiceSettings;
+  const vc = opts.voice ?? {};
+  const voice = { ttsEngine: 'auto', voiceName: await pickVoiceName(engine, vc.gender ?? 'male'), pitchPreset: vc.pitch ?? (vc.gender === 'female' ? 'natural' : 'deep'), pitchMethod: 'psola', speed: Math.min(1.15, Math.max(0.85, vc.speed ?? 0.97)) } as unknown as VoiceSettings;
   const out: Partial<Record<SectionId, Narration>> = {};
   let used = '';
   for (const [sec, text] of Object.entries(opts.lines) as Array<[SectionId, string]>) {
