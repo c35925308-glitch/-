@@ -3,18 +3,18 @@
 해외 영상을 올리고 **"자동 제작" 버튼 하나**만 누르면, 영상 분석부터 한국어 말풍선이 들어간 완성 MP4와 유튜브 업로드 자료까지 자동으로 만듭니다.
 모든 처리는 **내 PC 안에서** 무료 도구로 합니다 (Node.js, TypeScript, FFmpeg/FFprobe, whisper.cpp, Ollama, YuNet 얼굴 모델). Python과 유료 API는 쓰지 않습니다.
 
-> 이 저장소에는 원래 쇼츠 프로그램이 없어서 ASTRA JARVIS와 같은 저장소 안에 독립 모듈(`src/shorts/`)로 새로 만들었습니다. JARVIS 기능은 그대로입니다.
+> 이 저장소에는 원래 쇼츠 프로그램이 없어서 ASTRA JARVIS와 같은 저장소 안에 독립 모듈(`src/global-shorts/`)로 새로 만들었습니다. JARVIS 기능은 그대로입니다.
 
 ## 1. 설치와 실행 (Windows)
-1. `INSTALL_SHORTS.bat` 실행 — Node.js 확인, 빌드, FFmpeg, whisper.cpp + 모델, 음성 구간 모델(VAD), 얼굴 검출 모델, 나눔고딕 글꼴, Ollama 한국어 모델(EXAONE 3.5 2.4B)을 설치합니다. JARVIS를 설치했다면 whisper.cpp·Ollama는 함께 씁니다.
-2. `START_SHORTS.bat` 실행 → 브라우저에 제작 화면이 열립니다 (내 PC에서만 접속, 접속 토큰 사용).
+1. `INSTALL_GLOBAL_SHORTS.bat` 실행 — Node.js 확인, 빌드, FFmpeg, whisper.cpp + 모델, 음성 구간 모델(VAD), 얼굴 검출 모델, 나눔고딕 글꼴, Ollama 한국어 모델(EXAONE 3.5 2.4B)을 설치합니다. JARVIS를 설치했다면 whisper.cpp·Ollama는 함께 씁니다.
+2. `START_GLOBAL_SHORTS.bat` 실행 → 브라우저에 제작 화면이 열립니다 (내 PC에서만 접속, 접속 토큰 사용).
 3. **새 프로젝트 → 영상 올리기 → 사용 권한 확인 체크 → ▶ 자동 제작**
 
 명령줄로도 쓸 수 있습니다:
 ```bash
-node dist/shorts.cjs make 영상1.mp4 영상2.mp4 --out 결과폴더 --length auto --source "원본 출처"
+node dist/global-shorts.cjs make 영상1.mp4 영상2.mp4 --out 결과폴더 --length auto --source "원본 출처"
 ```
-`node dist/shorts.cjs check`로 도구 상태를 확인합니다.
+`node dist/global-shorts.cjs check`로 도구 상태를 확인합니다.
 
 ## 2. 자동 제작 단계
 | 단계 | 하는 일 |
@@ -54,13 +54,13 @@ node dist/shorts.cjs make 영상1.mp4 영상2.mp4 --out 결과폴더 --length au
 `shorts_final.mp4`, `subtitles_ko.ass`(말풍선), `subtitles_ko.srt`, `youtube.txt`/`youtube.json`, `thumbnail_1~3.jpg`, `report.md`(제작 보고서), `qa.json`(검수), `analysis.json`(분석 자료), `clips/`(CapCut용 조각)
 
 ## 6. 테스트
-- `npm test` — 단위 테스트(`tests/shorts-unit.test.ts`), FFmpeg 렌더링 테스트(`tests/shorts-render.test.ts`)
-- 실제 영상 E2E(`tests/shorts-e2e.test.ts`): 사용 권한이 있는 영상으로 2인 대화 정답 영상을 만든 뒤 실행
+- `npm test` — 단위 테스트(`tests/global-shorts-unit.test.ts`), FFmpeg 렌더링 테스트(`tests/global-shorts-render.test.ts`)
+- 실제 영상 E2E(`tests/global-shorts-e2e.test.ts`): 사용 권한이 있는 영상으로 2인 대화 정답 영상을 만든 뒤 실행
   ```bash
-  node scripts/shorts-dialogue-fixture.mjs A.mp4 B.mp4 fixture 10
+  node scripts/global-shorts-dialogue-fixture.mjs A.mp4 B.mp4 fixture 10
   ```
   ```bash
-  SHORTS_E2E_DIALOGUE=fixture npx vitest run tests/shorts-e2e.test.ts
+  SHORTS_E2E_DIALOGUE=fixture npx vitest run tests/global-shorts-e2e.test.ts
   ```
 
 ## 7. 실제 영상 테스트 결과 (클라우드 4코어 CPU, GPU 없음)

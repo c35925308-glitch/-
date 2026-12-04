@@ -1,4 +1,4 @@
-// 명령줄: node dist/shorts.cjs <명령>
+// 명령줄: node dist/global-shorts.cjs <명령>
 //   serve [--port 17870] [--open]               웹 화면 (영상 올리고 "자동 제작" 버튼)
 //   make <영상...> [--out 폴더] [--length auto|15~90] [--speed auto|1.0~1.2] [--opacity 0~1] [--no-bubbles] [--source "출처"]
 //   check                                도구 상태 확인

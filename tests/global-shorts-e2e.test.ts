@@ -1,13 +1,13 @@
 // 실제 영상 E2E: whisper.cpp + 얼굴 모델 + (있으면) Ollama로 끝까지 제작하고, 정답(누가 언제 무엇을 말했는지)과 비교한다.
 // 준비물 (없으면 건너뜀):
-//   SHORTS_E2E_DIALOGUE=<폴더>  scripts/shorts-dialogue-fixture.mjs로 만든 폴더 (dialogue_fixture.mp4 + truth.json)
+//   SHORTS_E2E_DIALOGUE=<폴더>  scripts/global-shorts-dialogue-fixture.mjs로 만든 폴더 (dialogue_fixture.mp4 + truth.json)
 //   WHISPER_CLI_BIN, SHORTS_WHISPER_MODEL(또는 WHISPER_MODEL), SHORTS_FACE_MODEL  (또는 SHORTS_HOME 아래 tools/, models/)
 import { describe, expect, it } from 'vitest';
 import { existsSync, readFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { resolveTools } from '../src/shorts/tools';
-import { makeShorts } from '../src/shorts/pipeline';
+import { resolveTools } from '../src/global-shorts/tools';
+import { makeShorts } from '../src/global-shorts/pipeline';
 
 const dir = process.env.SHORTS_E2E_DIALOGUE ?? '';
 const t = resolveTools();

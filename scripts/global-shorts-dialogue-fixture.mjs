@@ -2,13 +2,13 @@
 // 사용 권한이 확보된 영상(예: Meta Seamless Interaction, CC BY-NC 4.0)의 한 사람씩 찍힌 세로 영상 두 개와
 // 각 영상의 대사 기록(JSON: metadata:transcript / metadata:vad)으로,
 // 왼쪽 A·오른쪽 B가 번갈아 말하는 16:9 영상을 만든다. 말하는 사람의 실제 음성만 들리고, 듣는 사람은 실제로 말하지 않는 순간을 쓴다.
-// 사용법: node scripts/shorts-dialogue-fixture.mjs <A.mp4> <B.mp4> <출력폴더> [턴 수=6]
+// 사용법: node scripts/global-shorts-dialogue-fixture.mjs <A.mp4> <B.mp4> <출력폴더> [턴 수=6]
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const [aPath, bPath, outDirArg, turnsArg] = process.argv.slice(2);
-if (!aPath || !bPath || !outDirArg) { console.error('사용법: node scripts/shorts-dialogue-fixture.mjs <A.mp4> <B.mp4> <출력폴더> [턴 수]'); process.exit(1); }
+if (!aPath || !bPath || !outDirArg) { console.error('사용법: node scripts/global-shorts-dialogue-fixture.mjs <A.mp4> <B.mp4> <출력폴더> [턴 수]'); process.exit(1); }
 const outDir = resolve(outDirArg); mkdirSync(outDir, { recursive: true });
 const turns = Number(turnsArg ?? 6);
 const ff = process.env.FFMPEG_BIN ?? 'ffmpeg';

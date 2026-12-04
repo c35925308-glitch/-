@@ -19,10 +19,10 @@
     "server": "node dist/server.cjs",
     "dist:win": "npm run build && electron-builder --win --x64 --publish never",
     "tts:compare": "node scripts/tts-compare.mjs",
-    "shorts": "node dist/shorts.cjs serve --open",
-    "shorts:make": "node dist/shorts.cjs make",
-    "shorts:check": "node dist/shorts.cjs check",
-    "shorts:fixture": "node scripts/shorts-dialogue-fixture.mjs"
+    "global-shorts": "node dist/global-shorts.cjs serve --open",
+    "global-shorts:make": "node dist/global-shorts.cjs make",
+    "global-shorts:check": "node dist/global-shorts.cjs check",
+    "global-shorts:fixture": "node scripts/global-shorts-dialogue-fixture.mjs"
   },
   "build": {
     "appId": "ai.astra.jarvis",

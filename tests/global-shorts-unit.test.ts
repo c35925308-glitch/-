@@ -3,20 +3,20 @@ import { describe, expect, it } from 'vitest';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { groupUtterances, isHallucination, parseWhisperWords, wordOverlap } from '../src/shorts/transcribe';
-import { checkKorean, tidyKo } from '../src/shorts/translate';
-import { placeBubble, placeSubtitle, safeArea, textWidth, wrapText } from '../src/shorts/bubbles';
-import { bubblePath, buildAss, buildSrt, assTime } from '../src/shorts/ass';
-import { adaptiveZoom, cropFor, decideStyle, autoTargetDuration } from '../src/shorts/planner';
-import { piecewiseExpr, filterEscapePath } from '../src/shorts/render';
-import { fitList, factCheck } from '../src/shorts/metadata';
-import { parseYoutubeFeed, rankVideos } from '../src/shorts/discover';
-import { ProjectStore } from '../src/shorts/project';
-import { sanitizeSettings } from '../src/shorts/server';
-import { assignSpeakers } from '../src/shorts/speaker';
-import { decodeYunet, faceRoi, iou, overlapArea } from '../src/shorts/vision';
-import { audioStatFromWav } from '../src/shorts/media';
-import type { BubbleCue, Track, Utterance, Word } from '../src/shorts/types';
+import { groupUtterances, isHallucination, parseWhisperWords, wordOverlap } from '../src/global-shorts/transcribe';
+import { checkKorean, tidyKo } from '../src/global-shorts/translate';
+import { placeBubble, placeSubtitle, safeArea, textWidth, wrapText } from '../src/global-shorts/bubbles';
+import { bubblePath, buildAss, buildSrt, assTime } from '../src/global-shorts/ass';
+import { adaptiveZoom, cropFor, decideStyle, autoTargetDuration } from '../src/global-shorts/planner';
+import { piecewiseExpr, filterEscapePath } from '../src/global-shorts/render';
+import { fitList, factCheck } from '../src/global-shorts/metadata';
+import { parseYoutubeFeed, rankVideos } from '../src/global-shorts/discover';
+import { ProjectStore } from '../src/global-shorts/project';
+import { sanitizeSettings } from '../src/global-shorts/server';
+import { assignSpeakers } from '../src/global-shorts/speaker';
+import { decodeYunet, faceRoi, iou, overlapArea } from '../src/global-shorts/vision';
+import { audioStatFromWav } from '../src/global-shorts/media';
+import type { BubbleCue, Track, Utterance, Word } from '../src/global-shorts/types';
 
 const w = (text: string, start: number, end: number, p = 0.9): Word => ({ text, start, end, p });
 
@@ -270,7 +270,7 @@ describe('프로젝트 관리', () => {
   });
 });
 
-import { alignCue } from '../src/shorts/verify';
+import { alignCue } from '../src/global-shorts/verify';
 describe('검수: 다시 들은 대사와 자막 맞추기', () => {
   const words = [w('Cinnamon', 10, 10.5), w('honey,', 10.5, 10.9), w('right?', 11, 11.3)];
   it('앞 문장에 같은 단어가 있어도 단어 순서 전체로 맞춘다', () => {
@@ -290,7 +290,7 @@ describe('검수: 다시 들은 대사와 자막 맞추기', () => {
   });
 });
 
-import { clean } from '../src/shorts/metadata';
+import { clean } from '../src/global-shorts/metadata';
 describe('업로드 자료 다듬기', () => {
   it('모델이 붙인 머리말·번호·따옴표 제거', () => {
     expect(clean("추천 제목: '설탕과 크림 치즈로 만든 마법 주문' - 카페의 순간!")).toBe('설탕과 크림 치즈로 만든 마법 주문 - 카페의 순간!');
@@ -299,7 +299,7 @@ describe('업로드 자료 다듬기', () => {
   });
 });
 
-import { splitBySpeaker } from '../src/shorts/speaker';
+import { splitBySpeaker } from '../src/global-shorts/speaker';
 describe('빠른 대화: 문장 안에서 화자가 바뀌면 나누기', () => {
   const mkTrack = (id: number, talk: (t: number) => boolean): Track => ({ id, points: Array.from({ length: 200 }, (_, i) => ({ t: i / 10, box: { x: id * 400, y: 300, w: 200, h: 240, score: 0.9, kps: new Array(10).fill(0) }, lip: talk(i / 10) ? 0.15 : 0.04, eye: 0.05 })) });
   it('입 움직임이 왼쪽→오른쪽 사람으로 넘어가는 지점에서 나눈다', () => {
@@ -316,7 +316,7 @@ describe('빠른 대화: 문장 안에서 화자가 바뀌면 나누기', () => 
   });
 });
 
-import { markSentenceStarts } from '../src/shorts/transcribe';
+import { markSentenceStarts } from '../src/global-shorts/transcribe';
 describe('두 번 인식: 단어 시각 + 문장 경계', () => {
   it('문장 단위 결과의 문장 시작을 단어 단위 결과에 옮긴다 (시각은 단어 단위 그대로)', () => {
     const words = ['all', 'you', 'dude', 'Give', 'me', 'some'].map((x, i) => w(x, i * 0.3, i * 0.3 + 0.25));
@@ -328,7 +328,7 @@ describe('두 번 인식: 단어 시각 + 문장 경계', () => {
   });
 });
 
-import { speechOnset } from '../src/shorts/verify';
+import { speechOnset } from '../src/global-shorts/verify';
 describe('검수: 완성 영상 소리로 자막 시각 확인', () => {
   it('조용하다가 말이 시작되는 시각과 자막 시작의 차이', () => {
     const db = new Array(100).fill(-60);
@@ -346,7 +346,7 @@ describe('검수: 완성 영상 소리로 자막 시각 확인', () => {
   });
 });
 
-import { faceGroups } from '../src/shorts/vision';
+import { faceGroups } from '../src/global-shorts/vision';
 describe('넓은 화면의 여러 인물', () => {
   it('멀리 떨어진 얼굴들을 사람별로 묶는다', () => {
     const left = Array.from({ length: 20 }, (_, i) => ({ x: 300 + (i % 3), y: 200, w: 36, h: 44 }));
@@ -358,7 +358,7 @@ describe('넓은 화면의 여러 인물', () => {
   });
 });
 
-import { buildYoutubePackage } from '../src/shorts/metadata';
+import { buildYoutubePackage } from '../src/global-shorts/metadata';
 describe('설명글 출처', () => {
   it('AI가 지어낸 출처 문장과 내부 인물 표시를 지우고 사용자가 적은 출처를 넣는다', async () => {
     const realFetch = globalThis.fetch;

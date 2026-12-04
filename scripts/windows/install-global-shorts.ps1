@@ -26,7 +26,7 @@ try {
   $env:ONNXRUNTIME_NODE_INSTALL = 'skip'
   & npm ci --no-audit --no-fund; if ($LASTEXITCODE -ne 0) { throw 'npm ci 실패' }
   & npm run build:main; if ($LASTEXITCODE -ne 0) { throw '빌드 실패' }
-  Ok 'dist\shorts.cjs 준비됨'
+  Ok 'dist\global-shorts.cjs 준비됨'
 } finally { Pop-Location }
 
 Title '3. FFmpeg (영상 편집 엔진, libass 포함)'
@@ -72,5 +72,5 @@ else {
 }
 
 Title '8. 확인'
-& node (Join-Path $Root 'dist\shorts.cjs') check
-Ok '설치 완료! START_SHORTS.bat 으로 실행하세요.'
+& node (Join-Path $Root 'dist\global-shorts.cjs') check
+Ok '설치 완료! START_GLOBAL_SHORTS.bat 으로 실행하세요.'

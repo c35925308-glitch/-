@@ -42,7 +42,7 @@ export async function startShortsServer(opts: ShortsServerOptions = {}): Promise
   const discovery = new Discovery(join(dataDir, 'channels.json'));
   const tools = opts.tools ?? resolveTools();
   const token = opts.token ?? randomBytes(18).toString('base64url');
-  const uiFile = opts.uiFile ?? [join(__dirname, 'shorts-ui.html'), join(__dirname, 'ui', 'index.html'), join(process.cwd(), 'src', 'shorts', 'ui', 'index.html')].find(existsSync);
+  const uiFile = opts.uiFile ?? [join(__dirname, 'global-shorts-ui.html'), join(__dirname, 'ui', 'index.html'), join(process.cwd(), 'src', 'shorts', 'ui', 'index.html')].find(existsSync);
   const running = new Map<string, AbortController>();
   const queue: string[] = [];
 

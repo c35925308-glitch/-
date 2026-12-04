@@ -4,11 +4,11 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { resolveTools } from '../src/shorts/tools';
-import { probe } from '../src/shorts/media';
-import { concatClips, renderClips, renderFinal } from '../src/shorts/render';
-import { buildAss } from '../src/shorts/ass';
-import { DEFAULT_SETTINGS, type BubbleCue, type EditPlan, type SourceAnalysis } from '../src/shorts/types';
+import { resolveTools } from '../src/global-shorts/tools';
+import { probe } from '../src/global-shorts/media';
+import { concatClips, renderClips, renderFinal } from '../src/global-shorts/render';
+import { buildAss } from '../src/global-shorts/ass';
+import { DEFAULT_SETTINGS, type BubbleCue, type EditPlan, type SourceAnalysis } from '../src/global-shorts/types';
 
 const t = resolveTools();
 const ff = spawnSync(t.ffmpeg, ['-hide_banner', '-buildconf'], { encoding: 'utf8' });
