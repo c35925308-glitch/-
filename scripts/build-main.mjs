@@ -10,3 +10,7 @@ await build({ ...common, entryPoints: ['src/main/preload.ts'], outfile: 'dist/pr
 await build({ ...common, entryPoints: ['src/server/standalone.ts'], outfile: 'dist/server.cjs' });
 copyFileSync(require.resolve('sql.js/dist/sql-wasm.wasm'), 'dist/sql-wasm.wasm');
 console.log('main/preload/server 번들 완료');
+// ASTRA GLOBAL SHORTS AI (node dist/shorts.cjs) — onnxruntime-node는 실행 파일(.node)을 포함하므로 묶지 않는다
+await build({ ...common, entryPoints: ['src/shorts/cli.ts'], outfile: 'dist/shorts.cjs', external: ['onnxruntime-node'] });
+copyFileSync('src/shorts/ui/index.html', 'dist/shorts-ui.html');
+console.log('shorts 번들 완료');

@@ -32,19 +32,19 @@ jobs:
       - name: 라이브러리 설치
         run: npm ci
       - name: 음성 합성(espeak-ng), 가상 화면
-        run: sudo apt-get update && sudo apt-get install -y espeak-ng xvfb
+        run: sudo apt-get update && sudo apt-get install -y espeak-ng xvfb ffmpeg
       - name: whisper.cpp 캐시
         id: whisper-cache
         uses: actions/cache@v4
         with:
           path: ~/whisper
-          key: whisper-${{ runner.os }}-${{ env.WHISPER_VERSION }}-${{ env.WHISPER_TEST_MODEL }}-base
+          key: whisper-${{ runner.os }}-${{ env.WHISPER_VERSION }}-${{ env.WHISPER_TEST_MODEL }}-base-cli
       - name: whisper.cpp 빌드 + 모델 내려받기
         if: steps.whisper-cache.outputs.cache-hit != 'true'
         run: |
           git clone --depth 1 --branch "$WHISPER_VERSION" https://github.com/ggml-org/whisper.cpp ~/whisper/src
           cmake -S ~/whisper/src -B ~/whisper/build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
-          cmake --build ~/whisper/build -j 4 --target whisper-server
+          cmake --build ~/whisper/build -j 4 --target whisper-server whisper-cli
           mkdir -p ~/whisper/models
           curl -L --fail --retry 3 -o ~/whisper/models/$WHISPER_TEST_MODEL https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$WHISPER_TEST_MODEL
           # 호출어 대기용 가벼운 모델 (두 단계 호출어 확인 실제 테스트)

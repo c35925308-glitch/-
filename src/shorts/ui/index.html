@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ASTRA GLOBAL SHORTS AI</title>
+<style>
+:root { --bg:#0e1117; --panel:#171b24; --line:#2a3040; --text:#eef1f6; --muted:#9aa3b5; --accent:#ffcf33; --ok:#3ecf8e; --warn:#ffb020; --err:#ff5d5d; }
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) { --bg:#f4f5f8; --panel:#fff; --line:#d9dde6; --text:#151821; --muted:#5b6475; --accent:#c98a00; } }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:17px/1.55 "Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",sans-serif; }
+header { display:flex; align-items:center; gap:16px; padding:14px 20px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+header h1 { font-size:20px; margin:0; letter-spacing:.3px; } header h1 b { color:var(--accent); }
+nav button { background:none; border:0; color:var(--muted); font:inherit; padding:8px 12px; border-radius:8px; cursor:pointer; }
+nav button[aria-selected="true"] { color:var(--text); background:var(--panel); }
+main { max-width:1180px; margin:0 auto; padding:20px 16px 60px; }
+.grid { display:grid; grid-template-columns: 300px 1fr; gap:20px; }
+@media (max-width:860px) { .grid { grid-template-columns:1fr; } }
+.card { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:18px; margin-bottom:16px; }
+.card h2 { font-size:18px; margin:0 0 12px; }
+button.btn { font:inherit; border:1px solid var(--line); background:var(--bg); color:var(--text); padding:10px 16px; border-radius:10px; cursor:pointer; min-height:44px; }
+button.btn:hover { border-color:var(--accent); }
+button.primary { background:var(--accent); color:#111; border-color:var(--accent); font-weight:700; font-size:20px; padding:14px 28px; }
+button:disabled { opacity:.45; cursor:not-allowed; }
+:focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
+input[type=text], select, textarea { font:inherit; background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px 10px; width:100%; }
+label { display:block; margin:10px 0 4px; color:var(--muted); font-size:15px; }
+.plist { list-style:none; margin:0; padding:0; }
+.plist li button { width:100%; text-align:left; background:none; border:1px solid transparent; color:var(--text); font:inherit; padding:10px; border-radius:10px; cursor:pointer; }
+.plist li button[aria-current="true"] { border-color:var(--accent); background:var(--bg); }
+.muted { color:var(--muted); font-size:14px; }
+.badge { display:inline-block; font-size:13px; padding:2px 8px; border-radius:20px; border:1px solid var(--line); margin-left:6px; }
+.badge.done { color:var(--ok); border-color:var(--ok); } .badge.failed { color:var(--err); border-color:var(--err); } .badge.running { color:var(--accent); border-color:var(--accent); }
+.drop { border:2px dashed var(--line); border-radius:12px; padding:22px; text-align:center; cursor:pointer; }
+.drop.over { border-color:var(--accent); }
+.inputs { list-style:none; padding:0; margin:12px 0 0; } .inputs li { display:flex; gap:8px; align-items:center; padding:6px 0; border-bottom:1px solid var(--line); }
+.inputs li span { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.row { display:flex; gap:12px; flex-wrap:wrap; align-items:end; } .row > div { flex:1; min-width:150px; }
+progress { width:100%; height:18px; accent-color:var(--accent); }
+.log { max-height:180px; overflow:auto; font-size:13px; color:var(--muted); white-space:pre-wrap; background:var(--bg); padding:8px; border-radius:8px; margin-top:10px; }
+.result { display:grid; grid-template-columns: 320px 1fr; gap:20px; } @media (max-width:860px) { .result { grid-template-columns:1fr; } }
+video { width:100%; max-width:320px; aspect-ratio:9/16; background:#000; border-radius:12px; }
+.copy { position:relative; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:10px 12px; margin:6px 0; }
+.copy button { position:absolute; top:6px; right:6px; font-size:13px; padding:4px 10px; min-height:0; }
+.thumbs { display:flex; gap:10px; } .thumbs img { width:30%; border-radius:8px; aspect-ratio:9/16; object-fit:cover; }
+.issue.error { color:var(--err); } .issue.warn { color:var(--warn); } .issue.info { color:var(--muted); }
+.hidden { display:none !important; }
+.notice { border-left:4px solid var(--accent); padding:8px 12px; background:var(--bg); border-radius:6px; font-size:15px; }
+table { border-collapse:collapse; width:100%; font-size:14px; } td, th { border-bottom:1px solid var(--line); padding:6px; text-align:left; vertical-align:top; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ASTRA GLOBAL <b>SHORTS AI</b> 4.2</h1>
+  <nav role="tablist">
+    <button role="tab" aria-selected="true" data-tab="make">쇼츠 제작</button>
+    <button role="tab" aria-selected="false" data-tab="discover">해외 영상 발굴</button>
+    <button role="tab" aria-selected="false" data-tab="status">도구 상태</button>
+  </nav>
+</header>
+<main>
+  <section id="tab-make" class="grid">
+    <aside>
+      <div class="card">
+        <h2>프로젝트</h2>
+        <button class="btn" id="newProject" style="width:100%">+ 새 프로젝트</button>
+        <ul class="plist" id="projects" style="margin-top:10px"></ul>
+      </div>
+    </aside>
+    <div id="editor">
+      <div class="card" id="empty"><h2>시작하기</h2><p>왼쪽에서 <b>새 프로젝트</b>를 만들고 영상을 올린 뒤 <b>자동 제작</b>을 누르세요.<br>영상 분석 → 실제 대사 인식·번역 → 맞춤 편집 → 투명 말풍선 → 검수 → MP4까지 자동으로 진행됩니다.</p></div>
+      <div id="proj" class="hidden">
+        <div class="card">
+          <div class="row"><div><label for="pname">프로젝트 이름</label><input type="text" id="pname"></div><div style="flex:0"><button class="btn" id="delProject">삭제</button></div></div>
+          <label>영상 (여러 개를 올리면 순서대로 짜집기합니다)</label>
+          <div class="drop" id="drop" tabindex="0" role="button">영상 파일을 여기에 끌어 놓거나 눌러서 선택 (mp4, mov, mkv, webm)</div>
+          <input type="file" id="file" accept="video/*" multiple class="hidden">
+          <div id="upload" class="muted"></div>
+          <ul class="inputs" id="inputs"></ul>
+          <label for="source">원본 출처 (설명글에 표기)</label><input type="text" id="source" placeholder="예: 채널 이름 / 원본 주소 / 라이선스">
+          <label style="color:var(--text)"><input type="checkbox" id="rights"> 이 영상을 쇼츠로 편집해 올릴 권한이 있습니다 (본인 촬영, 원작자 허락, 자유 이용 라이선스 등)</label>
+        </div>
+        <div class="card">
+          <h2>제작 설정</h2>
+          <div class="row">
+            <div><label for="length">영상 길이</label><select id="length"><option value="auto">자동 판단 (추천)</option><option>15</option><option>20</option><option>30</option><option>45</option><option>60</option><option>75</option><option>90</option></select></div>
+            <div><label for="speed">속도</label><select id="speed"><option value="auto">자동 (1.0~1.2배)</option><option value="1">1.0배</option><option value="1.05">1.05배</option><option value="1.1">1.1배</option><option value="1.15">1.15배</option><option value="1.2">1.2배</option></select></div>
+            <div><label for="opacity">말풍선 배경</label><select id="opacity"><option value="0">완전 투명 (기본)</option><option value="0.25">조금 어둡게</option><option value="0.5">반투명</option></select></div>
+          </div>
+          <label><input type="checkbox" id="bubbles" checked> 실제 대사 말풍선 (화자를 모르면 일반 투명 자막)</label>
+          <label><input type="checkbox" id="hookOverlay" checked> 첫 3초 후킹 제목 표시</label>
+          <p class="muted">고정: 9:16 · 1080×1920 · 30FPS · 원본 소리 유지 · AI 내레이션 없음 · 한국어 자동 번역 · MP4</p>
+          <div style="text-align:center;margin-top:14px"><button class="btn primary" id="run">▶ 자동 제작</button> <button class="btn hidden" id="cancel">취소</button></div>
+          <div id="prog" class="hidden" style="margin-top:14px"><div id="step" aria-live="polite"></div><progress id="bar" max="100" value="0"></progress><div class="log" id="log"></div></div>
+          <p id="err" class="issue error" role="alert"></p>
+        </div>
+        <div class="card hidden" id="result">
+          <h2>완성 <span id="qaBadge" class="badge"></span></h2>
+          <div class="result">
+            <div><video id="video" controls playsinline></video>
+              <p><a id="dl" class="btn" download>MP4 내려받기</a> <button class="btn" id="capcut">CapCut으로 내보내기</button></p><p id="capcutMsg" class="muted"></p></div>
+            <div id="yt"></div>
+          </div>
+          <h2 style="margin-top:20px">검수 결과</h2><div id="qa"></div>
+          <p class="muted"><a id="report" target="_blank">제작 보고서</a> · <a id="srt" download>한국어 자막 SRT</a> · <a id="ana" target="_blank">분석 자료 JSON</a></p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-discover" class="hidden">
+    <div class="card">
+      <h2>해외 채널 등록</h2>
+      <p class="notice">등록한 채널의 공개 RSS로 새 영상을 모아 하루 평균 조회수 순으로 보여 줍니다 (무료, API 키 불필요). 영상을 자동으로 내려받지 않습니다. <b>원작자 허락이나 자유 이용 라이선스를 확인한 영상만</b> 직접 받아 프로젝트에 올리세요.</p>
+      <div class="row"><div><label for="chId">채널 ID (UC로 시작)</label><input type="text" id="chId"></div><div><label for="chName">이름</label><input type="text" id="chName"></div><div style="flex:0"><button class="btn" id="addCh">추가</button></div></div>
+      <ul class="inputs" id="channels"></ul>
+      <p><button class="btn" id="fetchVids">새 영상 찾기</button></p>
+      <div id="vids"></div>
+    </div>
+  </section>
+
+  <section id="tab-status" class="hidden"><div class="card"><h2>도구 상태</h2><div id="tools">확인 중…</div></div></section>
+</main>
+<script>
+const token = new URLSearchParams(location.hash.slice(1)).get('token') || sessionStorage.getItem('shortsToken') || '';
+try { sessionStorage.setItem('shortsToken', token); } catch {}
+history.replaceState(null, '', location.pathname);
+const $ = (id) => document.getElementById(id);
+const api = async (path, opt = {}) => {
+  const r = await fetch('/api' + path, { ...opt, headers: { 'x-shorts-token': token, ...(opt.body && !(opt.body instanceof Blob) ? { 'content-type': 'application/json' } : {}), ...(opt.headers || {}) } });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+  return j;
+};
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+const fileUrl = (id, name) => `/api/projects/${id}/files/${encodeURIComponent(name)}?token=${encodeURIComponent(token)}`;
+const MOOD = { funny:'웃긴 영상', touching:'감동 영상', twist:'반전 영상', informative:'정보·대화 영상', calm:'잔잔한 영상' };
+let current = null; let timer = null; let shownResult = '';
+
+document.querySelectorAll('nav [role=tab]').forEach((b) => b.onclick = () => {
+  document.querySelectorAll('nav [role=tab]').forEach((x) => x.setAttribute('aria-selected', x === b));
+  for (const t of ['make', 'discover', 'status']) $('tab-' + t).classList.toggle('hidden', t !== b.dataset.tab);
+  if (b.dataset.tab === 'status') loadStatus();
+  if (b.dataset.tab === 'discover') loadChannels();
+});
+
+async function loadProjects() {
+  const list = await api('/projects');
+  $('projects').innerHTML = list.map((p) => `<li><button data-id="${esc(p.id)}" aria-current="${current && current.id === p.id}">${esc(p.name)}<span class="badge ${esc(p.status)}">${{ new:'준비', running:'제작 중', done:'완성', failed:'실패', cancelled:'취소' }[p.status] || ''}</span><br><span class="muted">영상 ${p.inputs.length}개 · ${esc(p.updatedAt.slice(0, 16).replace('T', ' '))}</span></button></li>`).join('') || '<li class="muted">프로젝트가 없습니다</li>';
+  $('projects').querySelectorAll('button').forEach((b) => b.onclick = () => openProject(b.dataset.id));
+}
+$('newProject').onclick = async () => { const p = await api('/projects', { method: 'POST', body: JSON.stringify({ name: '새 쇼츠 ' + new Date().toLocaleString('ko-KR') }) }); await loadProjects(); openProject(p.id); };
+
+async function openProject(id) { shownResult = ''; current = await api('/projects/' + id); render(); loadProjects(); poll(); }
+function render() {
+  const p = current; $('empty').classList.toggle('hidden', !!p); $('proj').classList.toggle('hidden', !p); if (!p) return;
+  if (document.activeElement !== $('pname')) $('pname').value = p.name;
+  if (document.activeElement !== $('source')) $('source').value = p.sourceNote || '';
+  $('rights').checked = p.rightsConfirmed;
+  $('length').value = String(p.settings.length); $('speed').value = String(p.settings.speed); $('opacity').value = String(p.settings.bubbleOpacity);
+  $('bubbles').checked = p.settings.bubbles; $('hookOverlay').checked = p.settings.hookTitleOverlay;
+  $('inputs').innerHTML = p.inputs.map((i, k) => `<li><b>${k + 1}</b><span title="${esc(i.originalName)}">${esc(i.originalName)} <span class="muted">(${(i.size / 1048576).toFixed(1)}MB)</span></span>
+    <button class="btn" data-up="${k}" ${k === 0 ? 'disabled' : ''} aria-label="위로">↑</button><button class="btn" data-del="${esc(i.file)}">빼기</button></li>`).join('');
+  $('inputs').querySelectorAll('[data-del]').forEach((b) => b.onclick = async () => { current = await api(`/projects/${p.id}/inputs/${encodeURIComponent(b.dataset.del)}`, { method: 'DELETE' }); render(); });
+  $('inputs').querySelectorAll('[data-up]').forEach((b) => b.onclick = async () => { const f = p.inputs.map((x) => x.file); const k = +b.dataset.up; [f[k - 1], f[k]] = [f[k], f[k - 1]]; current = await api(`/projects/${p.id}/reorder`, { method: 'POST', body: JSON.stringify({ files: f }) }); render(); });
+  const busy = p.status === 'running';
+  $('run').disabled = busy || !p.inputs.length || !p.rightsConfirmed;
+  $('run').title = !p.inputs.length ? '영상을 먼저 올려 주세요' : !p.rightsConfirmed ? '사용 권한 확인에 체크해 주세요' : '';
+  $('cancel').classList.toggle('hidden', !busy);
+  $('prog').classList.toggle('hidden', !busy && !p.log.length);
+  $('step').textContent = busy ? `${p.progress.step} ${p.progress.pct}%${p.progress.detail ? ' — ' + p.progress.detail : ''}` : '';
+  $('bar').value = p.progress.pct || 0;
+  $('log').textContent = p.log.slice(-40).join('\n'); $('log').scrollTop = 1e9;
+  $('err').textContent = p.status === 'failed' || p.status === 'cancelled' ? (p.error || '') : '';
+  $('result').classList.toggle('hidden', p.status !== 'done');
+  if (p.status === 'done' && shownResult !== p.updatedAt) { shownResult = p.updatedAt; showResult(p); }
+}
+async function save(patch) { current = await api('/projects/' + current.id, { method: 'PATCH', body: JSON.stringify(patch) }); render(); loadProjects(); }
+$('pname').onchange = () => save({ name: $('pname').value });
+$('source').onchange = () => save({ sourceNote: $('source').value });
+$('rights').onchange = () => save({ rightsConfirmed: $('rights').checked });
+for (const id of ['length', 'speed', 'opacity', 'bubbles', 'hookOverlay']) $(id).onchange = () => save({ settings: { length: $('length').value === 'auto' ? 'auto' : +$('length').value, speed: $('speed').value === 'auto' ? 'auto' : +$('speed').value, bubbleOpacity: +$('opacity').value, bubbles: $('bubbles').checked, hookTitleOverlay: $('hookOverlay').checked } });
+$('delProject').onclick = async () => { if (!confirm('이 프로젝트와 결과 파일을 모두 지울까요?')) return; await api('/projects/' + current.id, { method: 'DELETE' }); current = null; render(); loadProjects(); };
+
+const drop = $('drop');
+drop.onclick = () => $('file').click(); drop.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('file').click(); } };
+drop.ondragover = (e) => { e.preventDefault(); drop.classList.add('over'); }; drop.ondragleave = () => drop.classList.remove('over');
+drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove('over'); upload([...e.dataTransfer.files]); };
+$('file').onchange = () => { upload([...$('file').files]); $('file').value = ''; };
+async function upload(files) {
+  for (const f of files) {
+    $('upload').textContent = `올리는 중: ${f.name} (${(f.size / 1048576).toFixed(1)}MB)…`;
+    try { current = await api(`/projects/${current.id}/inputs?name=${encodeURIComponent(f.name)}`, { method: 'PUT', body: f, headers: { 'content-type': 'application/octet-stream' } }); render(); }
+    catch (e) { $('upload').textContent = '올리기 실패: ' + e.message; return; }
+  }
+  $('upload').textContent = ''; loadProjects();
+}
+$('run').onclick = async () => { $('err').textContent = ''; try { current = await api(`/projects/${current.id}/run`, { method: 'POST' }); render(); poll(); } catch (e) { $('err').textContent = e.message; } };
+$('cancel').onclick = () => api(`/projects/${current.id}/cancel`, { method: 'POST' });
+function poll() { clearTimeout(timer); if (!current || current.status !== 'running') return; timer = setTimeout(async () => { try { current = await api('/projects/' + current.id); render(); if (current.status !== 'running') loadProjects(); } finally { poll(); } }, 1500); }
+
+const copyBox = (title, text) => `<div class="copy"><button class="btn" data-copy="${esc(text)}">복사</button><b>${esc(title)}</b><div style="white-space:pre-wrap">${esc(text)}</div></div>`;
+async function showResult(p) {
+  $('video').src = fileUrl(p.id, 'shorts_final.mp4') + '&v=' + encodeURIComponent(p.updatedAt);
+  $('dl').href = fileUrl(p.id, 'shorts_final.mp4');
+  $('report').href = fileUrl(p.id, 'report.md'); $('srt').href = fileUrl(p.id, 'subtitles_ko.srt'); $('ana').href = fileUrl(p.id, 'analysis.json');
+  $('qaBadge').textContent = (p.result && p.result.qaOk) ? '검수 통과' : '검수 확인 필요'; $('qaBadge').className = 'badge ' + ((p.result && p.result.qaOk) ? 'done' : 'failed');
+  const [yt, qa] = await Promise.all([fetch(fileUrl(p.id, 'youtube.json')).then((r) => r.json()), fetch(fileUrl(p.id, 'qa.json')).then((r) => r.json())]);
+  $('yt').innerHTML = `<p class="muted">${esc(MOOD[p.result.mood] || '')} · ${p.result.duration.toFixed(1)}초</p>` +
+    copyBox('추천 제목', yt.recommendedTitle) + copyBox('쇼츠 제목 5개', yt.titles.map((t, i) => `${i + 1}. ${t}`).join('\n')) + copyBox('후킹 제목 5개', yt.hookTitles.map((t, i) => `${i + 1}. ${t}`).join('\n')) +
+    copyBox('설명글', yt.description) + copyBox('해시태그 15개', yt.hashtags.join(' ')) + copyBox('검색 태그 20개', yt.tags.join(', ')) + copyBox('고정 댓글 3개', yt.pinnedComments.map((t, i) => `${i + 1}. ${t}`).join('\n')) +
+    `<b>썸네일 후보 3개</b><div class="thumbs">${yt.thumbnails.map((t) => `<a href="${fileUrl(p.id, t.file)}" download><img src="${fileUrl(p.id, t.file)}" alt="썸네일: ${esc(t.text)}"></a>`).join('')}</div>`;
+  $('yt').querySelectorAll('[data-copy]').forEach((b) => b.onclick = () => navigator.clipboard.writeText(b.dataset.copy).then(() => { b.textContent = '복사됨'; setTimeout(() => b.textContent = '복사', 1200); }));
+  $('qa').innerHTML = `<table><tr><th>항목</th><th>값</th></tr>${Object.entries(qa.checks).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('')}</table>` +
+    `<ul>${qa.issues.map((i) => `<li class="issue ${esc(i.level)}">${i.fixed ? '[자동 수정] ' : ''}${esc(i.message)}</li>`).join('') || '<li>문제 없음</li>'}</ul>`;
+}
+$('capcut').onclick = async () => { try { const r = await api(`/projects/${current.id}/capcut`, { method: 'POST' }); $('capcutMsg').textContent = `CapCut용 폴더를 만들었습니다 (${r.files}개 파일): ${r.dir}`; } catch (e) { $('capcutMsg').textContent = e.message; } };
+
+async function loadStatus() {
+  const s = await api('/status');
+  $('tools').innerHTML = `<table>${s.tools.map((t) => `<tr><td>${t.ok ? '✔' : t.required ? '✖' : '△'}</td><td>${esc(t.name)}</td><td class="muted">${esc(t.detail)}</td></tr>`).join('')}</table><p class="muted">데이터 폴더: ${esc(s.dataDir)}</p>`;
+}
+async function loadChannels() {
+  const list = await api('/discover/channels');
+  $('channels').innerHTML = list.map((c) => `<li><span>${esc(c.name)} <span class="muted">${esc(c.id)}</span></span><button class="btn" data-ch="${esc(c.id)}">빼기</button></li>`).join('') || '<li class="muted">등록한 채널이 없습니다</li>';
+  $('channels').querySelectorAll('[data-ch]').forEach((b) => b.onclick = async () => { await api('/discover/channels/' + encodeURIComponent(b.dataset.ch), { method: 'DELETE' }); loadChannels(); });
+}
+$('addCh').onclick = async () => { try { await api('/discover/channels', { method: 'POST', body: JSON.stringify({ id: $('chId').value, name: $('chName').value }) }); $('chId').value = $('chName').value = ''; loadChannels(); } catch (e) { alert(e.message); } };
+$('fetchVids').onclick = async () => {
+  $('vids').textContent = '찾는 중…';
+  const r = await api('/discover');
+  $('vids').innerHTML = (r.errors.length ? `<p class="issue warn">${r.errors.map(esc).join('<br>')}</p>` : '') + `<table><tr><th>제목</th><th>채널</th><th>조회수</th><th>올린 날</th></tr>${r.videos.slice(0, 50).map((v) => `<tr><td><a href="${esc(v.url)}" target="_blank" rel="noopener">${esc(v.title)}</a></td><td>${esc(v.channel)}</td><td>${v.views ?? '-'}</td><td>${esc(v.published.slice(0, 10))}</td></tr>`).join('')}</table>`;
+};
+loadProjects().catch((e) => { $('empty').innerHTML = `<h2>연결 실패</h2><p>${esc(e.message)}</p>`; });
+</script>
+</body>
+</html>
