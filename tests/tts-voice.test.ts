@@ -69,3 +69,18 @@ describe.skipIf(!hasEspeak || process.platform === 'win32')('피치 방식 비�
     expect(Math.abs(cen[2] / cen[0] - 1)).toBeLessThan(Math.abs(cen[1] / cen[0] - 1));
   }, 60000);
 });
+
+describe.skipIf(!hasEspeak || process.platform === 'win32')('음성 캐시 상한 (오래 켜 두어도 메모리가 늘지 않게)', () => {
+  it('크기 상한을 넘으면 오래된 것부터 지움', async () => {
+    const saved = TtsEngine.CACHE_MAX_BYTES;
+    TtsEngine.CACHE_MAX_BYTES = 600 * 1024;
+    try {
+      const tts = new TtsEngine('linux');
+      const v = { ...DEFAULT_SETTINGS.voice, ttsEngine: 'espeak' as const };
+      for (let i = 0; i < 8; i++) await tts.synthesize(`${i}번째 안내 문장입니다. 오늘 일정은 세 가지가 있습니다.`, v);
+      expect(tts.cacheSize.bytes).toBeLessThanOrEqual(600 * 1024);
+      expect(tts.cacheSize.entries).toBeGreaterThan(0);
+      expect(tts.cacheSize.entries).toBeLessThan(8);
+    } finally { TtsEngine.CACHE_MAX_BYTES = saved; }
+  }, 60000);
+});

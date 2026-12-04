@@ -1,0 +1,81 @@
+# ASTRA DIGIMON AI 4.0: Linux(테스트 + Electron 자체 시험)와 Windows(설치 파일 빌드 + EXE 실제 실행 시험)
+name: DIGIMON AI
+
+on:
+  push:
+    branches: [main, 'claude/**']
+    paths: ['digimon-ai/**', '.github/workflows/digimon-ai.yml']
+  pull_request:
+    paths: ['digimon-ai/**', '.github/workflows/digimon-ai.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: digimon-ai-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: digimon-ai
+
+jobs:
+  linux:
+    name: Linux - 타입 검사, 테스트, Electron 자체 시험
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: digimon-ai/package-lock.json
+      - run: npm ci
+      - run: sudo apt-get update && sudo apt-get install -y xvfb fonts-noto-cjk
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run prepare-assets && npm run build && npm run seed-db
+      - name: Electron 자체 시험 (가상 화면)
+        run: |
+          timeout 180 xvfb-run -a -s "-screen 0 1920x1080x24" npx electron . --no-sandbox --smoke-test
+          node scripts/check-smoke.mjs smoke.json
+        env:
+          DIGIMON_SMOKE_OUT: smoke.json
+          DIGIMON_AI_USERDATA: /tmp/digimon-smoke
+
+  windows:
+    name: Windows - 설치 파일 빌드, EXE 실행 시험
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: digimon-ai/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - name: 설치 파일 빌드 (NSIS + ZIP)
+        run: npm run dist:win
+      - name: ASTRA_DIGIMON_AI.exe 실제 실행 시험
+        shell: pwsh
+        run: |
+          $env:DIGIMON_SMOKE_OUT = "$PWD\smoke.json"
+          $env:DIGIMON_AI_USERDATA = "$env:RUNNER_TEMP\digimon-smoke"
+          $p = Start-Process -FilePath release\win-unpacked\ASTRA_DIGIMON_AI.exe -ArgumentList '--smoke-test' -PassThru
+          if (-not $p.WaitForExit(180000)) { Stop-Process -Id $p.Id -Force; Write-Host '시간 초과' }
+          node scripts/check-smoke.mjs smoke.json
+      - name: 설치 파일 올리기 (14일 보관)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ASTRA_DIGIMON_AI-windows
+          path: |
+            digimon-ai/release/ASTRA_DIGIMON_AI_Setup_*.exe
+            digimon-ai/release/ASTRA_DIGIMON_AI_win_x64.zip
+            digimon-ai/smoke.json
+          retention-days: 14

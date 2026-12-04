@@ -1,0 +1,101 @@
+# ASTRA DRAMA STUDIO 8.0: Linux(테스트 + 실제 30초/60초 렌더링 + Electron 전체 자동 제작 시험)와 Windows(설치 파일 빌드 + EXE 실행 시험)
+name: DRAMA STUDIO
+
+on:
+  push:
+    branches: [main, 'claude/**']
+    paths: ['drama-studio/**', '.github/workflows/drama-studio.yml']
+  pull_request:
+    paths: ['drama-studio/**', '.github/workflows/drama-studio.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: drama-studio-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: drama-studio
+
+jobs:
+  linux:
+    name: Linux - 테스트, 실제 렌더링, Electron 자체 시험
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: drama-studio/package-lock.json
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg espeak-ng fonts-nanum fonts-noto-cjk xvfb
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: 시험용 영상 만들기 (자체 제작, 저작권 없음)
+        run: npm run sample
+      - name: 실제 30초·60초 렌더링 + FFprobe 검사
+        run: node scripts/render-test.mjs samples/sample_drama.mp4 --durations 30,60 --dialogue-srt samples/sample_drama.srt
+      - name: Electron [전체 자동 제작] 버튼 시험 (가상 화면)
+        run: |
+          timeout 1500 xvfb-run -a -s "-screen 0 1920x1080x24" npx electron . --no-sandbox --smoke-test
+          node scripts/check-smoke.mjs smoke.json
+        env:
+          STUDIO_SMOKE_OUT: smoke.json
+          STUDIO_USERDATA: /tmp/studio-smoke
+          STUDIO_SMOKE_VIDEO: ${{ github.workspace }}/drama-studio/samples/sample_drama.mp4
+          ASTRA_STUDIO_HOME: /tmp/studio-home
+      - name: 결과 올리기
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: drama-studio-linux-results
+          path: |
+            drama-studio/test-output/render_30s/output/*.mp4
+            drama-studio/test-output/render_30s/output/qa_report.txt
+            drama-studio/test-output/render_60s/output/qa_report.txt
+            drama-studio/smoke.json
+            drama-studio/smoke.png
+          retention-days: 7
+
+  windows:
+    name: Windows - 설치 파일 빌드, EXE 실행 시험
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: drama-studio/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run icon
+      - name: 설치 파일 빌드 (NSIS + ZIP)
+        run: npm run dist:win
+      - name: ASTRA_DRAMA_STUDIO.exe 실제 실행 시험 (화면·버튼)
+        shell: pwsh
+        run: |
+          $env:STUDIO_SMOKE_OUT = "$PWD\smoke.json"
+          $env:STUDIO_USERDATA = "$env:RUNNER_TEMP\studio-smoke"
+          $p = Start-Process -FilePath release\win-unpacked\ASTRA_DRAMA_STUDIO.exe -ArgumentList '--smoke-test' -PassThru
+          if (-not $p.WaitForExit(180000)) { Stop-Process -Id $p.Id -Force; Write-Host '시간 초과' }
+          node scripts/check-smoke.mjs smoke.json
+      - name: 설치 파일 올리기 (14일 보관)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ASTRA_DRAMA_STUDIO-windows
+          path: |
+            drama-studio/release/ASTRA_DRAMA_STUDIO_Setup_*.exe
+            drama-studio/release/ASTRA_DRAMA_STUDIO_win_x64.zip
+            drama-studio/smoke.json
+            drama-studio/smoke.png
+          retention-days: 14

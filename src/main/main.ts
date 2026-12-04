@@ -1,15 +1,20 @@
 // ASTRA JARVIS AI - Electron 메인 프로세스
-import { app, BrowserWindow, Tray, Menu, ipcMain, screen, shell, dialog, globalShortcut, session, nativeImage, Notification, type Display } from 'electron';
+import { app, BrowserWindow, Tray, Menu, ipcMain, screen, shell, dialog, globalShortcut, session, nativeImage, Notification, powerMonitor, type Display } from 'electron';
 import { join } from 'node:path';
 import { existsSync, mkdirSync, copyFileSync, readdirSync } from 'node:fs';
 import { createJarvisServer, type JarvisServer } from '../server/server';
 import { applyWallpaper, restoreWallpaper } from './wallpaper';
 import type { AllSettings } from '../shared/settings';
 import { isOwnUrl } from '../shared/security';
+import { spawn } from 'node:child_process';
+import { writeInstallerScript } from '../server/updater';
+import { VERSION } from '../server/server';
 
 const args = process.argv.slice(1);
 const SERVER_ONLY = args.includes('--server-only');
 const START_HIDDEN = args.includes('--hidden');
+const AFTER_UPDATE = args.includes('--after-update');
+const UPDATE_FAILED = args.includes('--update-failed');
 const SMOKE_TEST = args.includes('--smoke-test');
 
 app.setName('ASTRA JARVIS AI');
@@ -36,7 +41,8 @@ let mode: 'widget' | 'hologram' | 'fullscreen' | 'hidden' = 'widget';
 let engineState: any = { state: 'off', label: '시작 중', mic: false };
 let quitting = false;
 /** 시험 실행 진단: 오버레이가 어떤 경로로 표시되었는지 */
-const overlayDiag = { readyToShow: false, loads: 0, crashes: 0, shownBy: '' };
+/** 시작 진단: readyMs = 프로그램 시작부터 위젯이 보일 준비까지, standbyMs = 호출어 대기 상태가 될 때까지 (ms) */
+const overlayDiag = { readyToShow: false, loads: 0, crashes: 0, shownBy: '', readyMs: 0, standbyMs: 0 };
 
 const settings = (): AllSettings => srv.db.getSettings();
 const log = (...a: any[]) => console.log('[main]', ...a);
@@ -121,7 +127,7 @@ function createOverlay() {
   // 투명 창은 Windows에서 ready-to-show가 늦거나 오지 않는 경우가 있어, 먼저 오는 신호로 위젯을 표시한다
   let shown = false;
   const showOnce = (by: string) => { if (shown || !overlay || overlay.isDestroyed()) return; shown = true; overlayDiag.shownBy = by; setMode('widget'); };
-  overlay.once('ready-to-show', () => { overlayDiag.readyToShow = true; showOnce('ready-to-show'); });
+  overlay.once('ready-to-show', () => { overlayDiag.readyToShow = true; overlayDiag.readyMs = Math.round(performance.now()); showOnce('ready-to-show'); });
   overlay.webContents.on('did-finish-load', () => {
     overlayDiag.loads++;
     if (!shown) setTimeout(() => showOnce('did-finish-load'), 300);
@@ -170,6 +176,7 @@ function trayMenu() {
     { label: '전체 화면', click: () => setMode('fullscreen') },
     { type: 'separator' },
     { label: 'iPhone 연결 (QR코드)', click: () => openPanel() },
+    { label: '시작 마법사', click: () => openPanel('setup') },
     { label: '긴급 정지 (Ctrl+Alt+Q)', click: () => emergencyStop() },
     { type: 'separator' },
     { label: '종료', click: () => { quitting = true; app.quit(); } },
@@ -188,6 +195,49 @@ function emergencyStop() {
 function smokeLog(line: string) {
   console.log(line);
   if (process.env.JARVIS_SMOKE_OUT) { try { require('node:fs').appendFileSync(process.env.JARVIS_SMOKE_OUT, line + '\n', 'utf8'); } catch { /* */ } }
+}
+
+// ---------- 업데이트 설치 (Windows EXE에서만) ----------
+const updatesDir = () => join(USER, 'updates');
+function previousExePath() { return app.isPackaged && process.platform === 'win32' ? exePath().replace(/\.exe$/i, '.previous.exe') : null; }
+function runUpdateHelper(extra: string[]) {
+  const script = writeInstallerScript(updatesDir());
+  const p = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script, '-WaitPid', String(process.pid), '-Target', exePath(), '-Log', join(updatesDir(), 'update-log.txt'), ...extra], { detached: true, stdio: 'ignore', windowsHide: true });
+  p.unref();
+  quitting = true;
+  setTimeout(() => app.quit(), 300);
+}
+function installUpdate() {
+  if (!app.isPackaged || process.platform !== 'win32') return { message: '업데이트 설치는 Windows용 자비스(EXE)에서만 할 수 있습니다' };
+  const st = srv.updater.status();
+  if (st.state !== 'ready' || !st.latest) throw new Error('먼저 새 버전을 내려받으세요');
+  const file = srv.updater.verifyReady(st.latest.size);
+  srv.db.setMeta('pendingUpdate', JSON.stringify({ from: VERSION, to: st.latest.version }));
+  srv.db.flush();
+  runUpdateHelper(['-NewExe', file, '-Marker', join(updatesDir(), `started-${st.latest.version}.txt`)]);
+  return { message: `자비스를 껐다가 ${st.latest.version} 버전으로 다시 켭니다` };
+}
+function rollbackUpdate() {
+  const prev = previousExePath();
+  if (!prev || !existsSync(prev)) return { message: '되돌릴 이전 버전이 없습니다' };
+  runUpdateHelper(['-Mode', 'rollback']);
+  return { message: '이전 버전으로 되돌리고 다시 켭니다' };
+}
+/** 업데이트 후 첫 실행: 정상 시작 표시를 남겨 도우미가 이전 버전으로 되돌리지 않게 한다 */
+function afterUpdateCheck() {
+  const pending = srv.db.getMeta('pendingUpdate');
+  if (!pending) return;
+  const { from, to } = JSON.parse(pending);
+  if (UPDATE_FAILED) { srv.updater.recordFailed(from, to); srv.db.setMeta('pendingUpdate', ''); return; }
+  if (!AFTER_UPDATE) return;
+  // 위젯이 보이고 서버가 응답하면 정상으로 본다
+  setTimeout(async () => {
+    const ok = !!overlay && !overlay.isDestroyed() && overlay.isVisible() && (await fetch(srv.desktopUrl + '/api/ping').then((r) => r.ok).catch(() => false));
+    if (!ok) return;
+    mkdirSync(updatesDir(), { recursive: true });
+    srv.updater.markStarted(VERSION, join(updatesDir(), `started-${VERSION}.txt`), from);
+    srv.db.setMeta('pendingUpdate', '');
+  }, 5000);
 }
 
 function exePath() { return process.env.PORTABLE_EXECUTABLE_FILE || process.execPath; }
@@ -219,8 +269,8 @@ function registerIpc() {
   const own = (e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) => isOwnUrl(e.senderFrame?.url ?? e.sender.getURL(), srv.desktopUrl);
   const on = (ch: string, fn: (e: Electron.IpcMainEvent, ...a: any[]) => void) => ipcMain.on(ch, (e, ...a) => { if (own(e)) fn(e, ...a); else log('거부된 IPC:', ch); });
   const handle = (ch: string, fn: (e: Electron.IpcMainInvokeEvent, ...a: any[]) => any) => ipcMain.handle(ch, (e, ...a) => { if (!own(e)) throw new Error('허용되지 않은 화면'); return fn(e, ...a); });
-  on('engine:state', (_e, st) => { engineState = { ...engineState, ...st }; panel?.webContents.send('engine:state', st); updateTray(); });
-  on('engine:mic', (_e, on) => { engineState.mic = on; panel?.webContents.send('engine:mic', on); updateTray(); });
+  on('engine:state', (_e, st) => { engineState = { ...engineState, ...st }; if (st?.state === 'standby' && !overlayDiag.standbyMs) overlayDiag.standbyMs = Math.round(performance.now()); panel?.webContents.send('engine:state', st); updateTray(); });
+  on('engine:mic', (_e, on) => { if (on && !engineState.mic) micOpens++; engineState.mic = on; panel?.webContents.send('engine:mic', on); updateTray(); });
   on('engine:error', (_e, m) => log('엔진 오류:', m));
   on('engine:server', () => {});
   const MODES = ['widget', 'hologram', 'fullscreen', 'hidden'];
@@ -247,6 +297,16 @@ function registerIpc() {
   on('tray:menu', () => trayMenu().popup());
   on('emergency-stop', () => emergencyStop());
   handle('engine:get-state', () => engineState);
+  // 시작 마법사의 "그 자리에서 고치기": 정해진 Windows 설정 화면만 열 수 있음 (임의 주소·명령 불가)
+  handle('desktop:open-settings', async (_e, which: string) => {
+    const pages: Record<string, string> = { mic: 'ms-settings:privacy-microphone', sound: 'ms-settings:sound' };
+    if (!pages[which]) throw new Error('열 수 없는 설정입니다');
+    if (process.platform !== 'win32') return { message: 'Windows에서만 열 수 있습니다' };
+    await shell.openExternal(pages[which]);
+    return { message: 'Windows 설정을 열었습니다' };
+  });
+  handle('update:install', () => installUpdate());
+  handle('update:rollback', () => rollbackUpdate());
   handle('overlay:set-mode', (_e, m) => { if (!MODES.includes(m)) throw new Error('알 수 없는 화면 모드'); setMode(m); return { message: m === 'hidden' ? '홀로그램을 숨겼습니다 (음성 호출은 계속 동작)' : undefined }; });
   handle('desktop:displays', () => screen.getAllDisplays().map((d) => ({ id: d.id, width: d.size.width, height: d.size.height, primary: d.id === screen.getPrimaryDisplay().id })));
   handle('desktop:autolaunch-get', () => app.getLoginItemSettings({ path: exePath(), args: ['--hidden'] }).openAtLogin);
@@ -298,7 +358,9 @@ async function main() {
     wasmPath: join(__dirname, 'sql-wasm.wasm'),
     desktopPort: 0,
     whisperUrl: process.env.WHISPER_URL,
+    setupWizard: !SMOKE_TEST,
     log: (...a) => console.log('[server]', ...a),
+    previousExe: () => { const p = previousExePath(); return p && existsSync(p) ? p : null; },
   });
   registerIpc();
 
@@ -341,10 +403,17 @@ async function main() {
     srv.db.setMeta('firstRunDone', String(Date.now()));
   }
   if (!START_HIDDEN) openPanel();
+  afterUpdateCheck();
+  powerMonitor.on('resume', () => setTimeout(() => onResume('절전 해제'), 2000));
+  powerMonitor.on('unlock-screen', () => onResume('화면 잠금 해제'));
 
   if (SMOKE_TEST) {
     // 자동 실행 테스트: 창과 서버가 정상인지 확인 후 결과 출력
     setTimeout(async () => {
+      // 느린 PC·CI에서는 위젯 준비가 늦을 수 있음: 정해진 시간만 기다리지 말고 호출어 대기(마이크 켜짐)까지 최대 60초 더 기다림
+      // (끝내 준비되지 않으면 그대로 결과를 남겨 실패로 보임)
+      const waitEnd = Date.now() + 60000;
+      while (!(engineState?.state === 'standby' && engineState?.mic) && Date.now() < waitEnd) await new Promise((r) => setTimeout(r, 250));
       const ok = !!overlay && !overlay.isDestroyed() && overlay.isVisible();
       const health = await fetch(srv.desktopUrl + '/api/health', { headers: { 'x-jarvis-token': srv.desktopToken } }).then((r) => r.json()).catch((e) => ({ error: String(e) }));
       const overlayState = await overlay?.webContents.executeJavaScript('document.body.className + "|" + document.getElementById("state").textContent').catch((e) => 'ERR ' + e);
@@ -354,6 +423,20 @@ async function main() {
         engineCommand('wake');
         await new Promise((r) => setTimeout(r, 4000));
         smokeLog('SMOKE_WAKE ' + JSON.stringify({ mode, bounds: overlay?.getBounds(), engineState }));
+      }
+      if (process.env.JARVIS_SMOKE_RESUME) {
+        // 절전·잠금 해제 흉내: 실제 powerMonitor 이벤트를 보내 마이크가 다시 열리는지 확인
+        engineCommand('standby');
+        await new Promise((r) => setTimeout(r, 1500));
+        const waitMic = async (n: number, ms: number) => { const end = Date.now() + ms; while (micOpens < n && Date.now() < end) await new Promise((r) => setTimeout(r, 100)); return micOpens >= n; };
+        const m0 = micOpens;
+        powerMonitor.emit('unlock-screen');
+        const unlock = await waitMic(m0 + 1, 10000);
+        const m1 = micOpens;
+        powerMonitor.emit('resume'); // 2초 뒤 다시 준비
+        const resume = await waitMic(m1 + 1, 15000);
+        await new Promise((r) => setTimeout(r, 500));
+        smokeLog('SMOKE_RESUME ' + JSON.stringify({ unlock, resume, resumeCount, micOpens, engineState }));
       }
       if (process.env.JARVIS_SMOKE_SHOT) {
         const { writeFileSync } = await import('node:fs');
@@ -367,6 +450,12 @@ async function main() {
 }
 
 app.on('second-instance', () => openPanel());
+// 절전에서 깨어나거나 화면 잠금을 풀면 마이크와 음성 인식 엔진을 다시 준비
+/** 절전 해제·화면 잠금 해제 → 화면(overlay)에 다시 준비 명령 (시험에서 powerMonitor 이벤트를 흉내 내 확인) */
+function onResume(why: string) { resumeCount++; log('다시 준비:', why); engineCommand('resume'); }
+let resumeCount = 0;
+/** 마이크가 꺼짐 → 켜짐으로 바뀐 횟수 (시험용) */
+let micOpens = 0;
 app.on('window-all-closed', () => { /* 트레이에서 계속 실행 */ });
 app.on('before-quit', () => { quitting = true; });
 app.on('will-quit', async (e) => {

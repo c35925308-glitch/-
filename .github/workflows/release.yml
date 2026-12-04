@@ -1,4 +1,5 @@
-# 배포: v15.0.1 같은 태그를 올리면 Windows에서 빌드·실행 시험 후 GitHub Release에 첨부
+# 배포: v15.1.0 같은 태그를 올리면 Windows에서 빌드·실행 시험 후 GitHub Release에 첨부
+# 손으로 실행할 때 dry_run을 켜면 똑같이 만들되 Release는 만들지 않고 배포 설명·검증값만 실행 결과 파일로 남긴다 (배포 전 확인용)
 name: Release
 
 on:
@@ -7,8 +8,12 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: '배포할 태그 (예: v15.0.1)'
-        required: true
+        description: '배포할 태그 (예: v15.1.0). 시험 실행이면 비워도 됨'
+        required: false
+      dry_run:
+        description: '시험 실행 (Release를 만들지 않음)'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -26,6 +31,14 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: 버전 확인 (태그 = package.json 버전)
+        shell: pwsh
+        run: |
+          $v = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $tag = '${{ inputs.tag || github.ref_name }}'
+          "package.json 버전: $v / 태그: $tag"
+          if ('${{ inputs.dry_run }}' -ne 'true' -and $tag -ne "v$v") { throw "태그($tag)와 package.json 버전(v$v)이 다릅니다" }
+          "JARVIS_VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - run: npm test
       - name: ASTRA_JARVIS.exe 빌드
         run: npm run dist:win
@@ -34,10 +47,11 @@ jobs:
         run: |
           $env:JARVIS_FAKE_MIC = '1'
           $env:JARVIS_SMOKE_WAKE = '1'
+          $env:JARVIS_SMOKE_RESUME = '1'
           $env:JARVIS_SMOKE_DELAY = '10000'
           $env:JARVIS_SMOKE_OUT = "$PWD\smoke.txt"
           $p = Start-Process -FilePath release\win-unpacked\ASTRA_JARVIS.exe -ArgumentList '--smoke-test' -PassThru
-          if (-not $p.WaitForExit(120000)) { Stop-Process -Id $p.Id -Force }
+          if (-not $p.WaitForExit(180000)) { Stop-Process -Id $p.Id -Force }
           node scripts/check-smoke.mjs smoke.txt
       - name: SHA256 파일 만들기
         shell: pwsh
@@ -46,19 +60,50 @@ jobs:
             $h = (Get-FileHash "release\$f" -Algorithm SHA256).Hash
             Set-Content -Path "release\$f.sha256" -Value "$h  $f" -Encoding ascii
           }
+      - name: 오프라인 설치 꾸러미 만들기 (whisper.cpp + 음성 인식 모델 포함)
+        shell: pwsh
+        run: |
+          $w = 'https://github.com/ggml-org/whisper.cpp/releases/download/v1.8.2/whisper-bin-x64.zip'
+          New-Item -ItemType Directory -Force -Path offline-src\models | Out-Null
+          curl.exe -L --fail --retry 3 -o offline-src\whisper-bin-x64.zip $w
+          # 설치 스크립트(common.ps1)에 적힌 공식 검증값과 같아야 함
+          $want = (Select-String -Path scripts\windows\common.ps1 -Pattern "WhisperZipSha\s*=\s*'([0-9A-F]+)'").Matches[0].Groups[1].Value
+          if ((Get-FileHash offline-src\whisper-bin-x64.zip -Algorithm SHA256).Hash -ne $want) { throw 'whisper.cpp 검증값 불일치' }
+          foreach ($m in 'ggml-small.bin', 'ggml-base.bin') { curl.exe -L --fail --retry 3 -o "offline-src\models\$m" "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$m" }
+          node scripts/make-offline-bundle.mjs --exe release\ASTRA_JARVIS.exe --whisper-zip offline-src\whisper-bin-x64.zip --models offline-src\models --out offline-bundle\ASTRA_JARVIS_offline
+          Push-Location offline-bundle
+          7z a -tzip -mx=1 ..\release\ASTRA_JARVIS_offline_win_x64.zip ASTRA_JARVIS_offline | Out-Null
+          Pop-Location
+          $size = (Get-Item release\ASTRA_JARVIS_offline_win_x64.zip).Length
+          '오프라인 꾸러미: {0:N0} MB' -f ($size / 1MB)
+          $h = (Get-FileHash release\ASTRA_JARVIS_offline_win_x64.zip -Algorithm SHA256).Hash
+          Set-Content -Path release\ASTRA_JARVIS_offline_win_x64.zip.sha256 -Value "$h  ASTRA_JARVIS_offline_win_x64.zip" -Encoding ascii
+          # GitHub Releases 한 파일 제한(2GB)을 넘으면 1.9GB씩 나눠 올림 (.zip.001, .zip.002 ...)
+          if ($size -gt 1.9GB) {
+            Move-Item release\ASTRA_JARVIS_offline_win_x64.zip offline-bundle\whole.zip
+            7z a -v1900m release\ASTRA_JARVIS_offline_win_x64.zip.7z offline-bundle\whole.zip | Out-Null
+          }
+      - name: 배포 설명 만들기 (바뀐 점 + 검증값 + SmartScreen 안내 + 확인하지 못한 것)
+        run: node scripts/release-notes.mjs --version ${{ env.JARVIS_VERSION }} --dir release --out release-notes.md
+      - name: 시험 실행 결과 (배포 설명·검증값)
+        if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-dry-run
+          path: |
+            release-notes.md
+            release/*.sha256
+          retention-days: 7
       - name: GitHub Release
+        if: ${{ !inputs.dry_run }}
         uses: softprops/action-gh-release@v2.0.8
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
           name: ASTRA JARVIS AI ${{ inputs.tag || github.ref_name }}
-          body: |
-            ASTRA JARVIS AI Windows 실행 파일입니다.
-            - `ASTRA_JARVIS.exe`: 단일 실행 파일
-            - `ASTRA_JARVIS_win_x64.zip`: 설치용 (UPDATE_JARVIS.bat이 사용)
-            - `*.sha256`: 파일 검증값
-            처음 설치는 저장소를 받아 `INSTALL_WINDOWS.bat`을 실행하세요. 서명되지 않은 프로그램이라 SmartScreen 경고가 나오면 "추가 정보 → 실행"을 누르세요.
+          body_path: release-notes.md
           files: |
             release/ASTRA_JARVIS.exe
             release/ASTRA_JARVIS.exe.sha256
             release/ASTRA_JARVIS_win_x64.zip
             release/ASTRA_JARVIS_win_x64.zip.sha256
+            release/ASTRA_JARVIS_offline_win_x64.zip*

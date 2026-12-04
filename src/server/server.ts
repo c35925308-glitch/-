@@ -16,15 +16,21 @@ import { TtsEngine } from './tts';
 import { chatStream, ollamaStatus, type ChatMessage } from './ollama';
 import { ensureCertificates, lanAddresses } from './certs';
 import { decodeWav, encodeWav, normalizePeak, resample, rms } from '../shared/wav';
-import { detectWakeWord, isSentenceComplete, postProcessTranscript, suggestCorrections } from '../shared/korean';
+import { detectWakeWord, hasExcludedWake, isSentenceComplete, postProcessTranscript, suggestCorrections } from '../shared/korean';
 import { WHISPER_MODELS, recommendModel } from '../shared/models';
 import { ALLOWED_APPS } from '../shared/assistant';
 import { memoryPrompt } from '../shared/memory';
 import { spawn } from 'node:child_process';
 import { cpus, totalmem } from 'node:os';
 import { DEFAULT_SETTINGS, type SettingsSection } from '../shared/settings';
+import { DataManager, ConfirmRequired } from './data';
+import { Updater } from './updater';
+import { SETUP_STEPS } from '../shared/setup';
+import { PLACES, WEATHER_CONSENT_TEXT, WEATHER_FAIL, WEATHER_OFF, WEATHER_TTL_MS, composeWeather, parseWeatherQuestion, round2, weatherUrl, type WeatherData } from '../shared/weather';
+import { lastOccurrence, nextOccurrence, normalizeRepeat } from '../shared/reminders';
+import { CHECK_ITEMS, sanitizeResult, checkReport, reportFileName, firewallVerdict, type CheckResult, type CheckStatus } from '../shared/checklist';
 
-export const VERSION = '15.0.0';
+export const VERSION = '15.1.0';
 
 export interface ServerOptions {
   dataDir: string;
@@ -45,6 +51,18 @@ export interface ServerOptions {
   log?: (...a: any[]) => void;
   /** 허용된 프로그램 실행 방법 (테스트에서 바꿔 끼움). 기본: Windows에서만 실행 */
   appLauncher?: (cmd: string, args: string[]) => void;
+  /** 업데이트 정보 주소 (테스트용 가짜 서버) */
+  updateApiBase?: string;
+  /** 하루 한 번 자동 업데이트 확인 예약 (기본: 켬, 단 사용자가 켠 경우에만 실제 확인) */
+  updateSchedule?: boolean;
+  /** AI 엔진 상태 확인 간격 (시험용) */
+  aiWatchMs?: number;
+  /** 처음 실행이면 제어판에서 시작 마법사를 자동으로 열기 (Electron 앱만. 시험 서버는 끔) */
+  setupWizard?: boolean;
+  /** 날씨 서비스 주소 (기본: Open-Meteo. 시험에서는 가짜 서버) */
+  weatherApiBase?: string;
+  /** 보관된 이전 EXE 경로 (되돌리기 가능 여부) */
+  previousExe?: () => string | null;
 }
 
 function defaultLauncher(cmd: string, args: string[]) {
@@ -64,6 +82,8 @@ const MIME: Record<string, string> = {
 };
 
 // 원격 기기(iPhone)가 보낼 수 있는 명령 (PC 시스템 설정 변경은 PC에서만)
+/** AI가 날씨를 지어내지 않도록 (날씨 질문은 AI 대신 날씨 기능이 답함) */
+const NO_WEATHER_GUESS = '날씨·기온·비 소식은 따로 알려 주지 않으면 모릅니다. 짐작해서 말하지 말고 모른다고 답하세요.';
 const DEVICE_COMMANDS = new Set(['wake', 'standby', 'stop-speaking', 'hologram-show', 'hologram-hide', 'mic-on', 'mic-off', 'sync']);
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -72,6 +92,10 @@ export async function createJarvisServer(opts: ServerOptions) {
   const log = opts.log ?? ((...a: any[]) => console.log('[jarvis]', ...a));
   mkdirSync(opts.dataDir, { recursive: true });
   const db = await JarvisDB.open(join(opts.dataDir, 'jarvis.db'), opts.wasmPath, opts.configDir, join(opts.dataDir, 'backup'));
+  const data = new DataManager(db, opts.dataDir, opts.wasmPath);
+  data.applyBackupKeep(); // 사용자가 정한 백업 보관 개수가 있을 때만 정리
+  const updater = new Updater({ db, dataDir: opts.dataDir, current: VERSION, apiBase: opts.updateApiBase, backup: (tag) => data.backupNow(tag), previousExe: opts.previousExe });
+  if (opts.updateSchedule !== false) updater.startSchedule();
   const bus = new EventEmitter();
   const desktopToken = randomBytes(24).toString('hex');
   const settings0 = db.getSettings();
@@ -92,7 +116,20 @@ export async function createJarvisServer(opts: ServerOptions) {
   const WAKE_AGREE_SCORE = 0.6;
   const isShort = (t: string) => t.replace(/[\s.,!?~…]/g, '').length <= 6;
   const wakeStats = { light: 0, confirm: 0, main: 0 };
+  /** 마지막으로 깨어난 말 (2분 안에 "부른 게 아니야"라고 하면 잘못 깬 것으로 기록) */
+  let lastWake: { heard: string; score: number; ts: number } | null = null;
+  /** 이 점수 이상이었는데 호출어로 인정하지 않은 말은 "거의 호출어"로 기록 (호출어를 놓쳤는지 확인용) */
+  const WAKE_NEAR_LOG = 0.55;
   const tts = new TtsEngine(opts.ttsPlatform);
+  // 음성 인식 엔진이 갑자기 꺼지면 바로 다시 켜고 화면에 알림 (다음 요청까지 기다리지 않음)
+  const notice = (message: string, level: 'info' | 'warn' = 'warn') => { log('알림:', message); const n = { level, message, at: Date.now() }; notices.push(n); if (notices.length > 20) notices.shift(); broadcast({ type: 'notice', ...n }); };
+  for (const [eng, name] of [[whisper, '음성 인식 엔진'], [wakeEngine, '호출어 엔진']] as const) {
+    eng.onCrash = (why) => {
+      notice(`${name}이 멈춰서 다시 켜는 중입니다.`);
+      log(name + ' 멈춤:', why);
+      setTimeout(() => { eng.ensureRunning().then(() => notice(`${name}을 다시 켰습니다.`, 'info'), (e) => notice(`${name}을 다시 켜지 못했습니다: ${e.message}`)); }, 1000).unref?.();
+    };
+  }
   const activeChats = new Set<AbortController>();
   let pairing: { code: string; expires: number; attempts: number } | null = null;
 
@@ -109,6 +146,11 @@ export async function createJarvisServer(opts: ServerOptions) {
 
   // ---------- WebSocket 실시간 동기화 ----------
   const clients = new Map<WebSocket, Principal>();
+  const startedAt = Date.now();
+  // 이미 쓰던 사용자(대화 기록·등록 기기 있음)는 업데이트 뒤에 마법사를 자동으로 띄우지 않음 (제어판에서 열 수는 있음)
+  if (!db.getMeta('setupWizard') && (db.historyCount() > 0 || db.listDevices().length > 0)) db.setMeta('setupWizard', JSON.stringify({ steps: {}, current: SETUP_STEPS[0], laterAt: null, finishedAt: null, existing: true }));
+  let aiDowns = 0;
+  const notices: Array<{ at: number; level: string; message: string }> = [];
   function broadcast(msg: any, except?: WebSocket) {
     const data = JSON.stringify(msg);
     for (const [ws] of clients) if (ws !== except && ws.readyState === WebSocket.OPEN) ws.send(data);
@@ -155,7 +197,110 @@ export async function createJarvisServer(opts: ServerOptions) {
   async function healthReport() {
     const s = db.getSettings();
     const [ai, stt, ttsS] = await Promise.all([ollamaStatus(s.ai), whisper.status(), tts.status()]);
-    return { ok: true, version: VERSION, ai, stt, tts: ttsS, devices: db.listDevices().length, mobile: mobileInfo, time: Date.now() };
+    return { ok: true, version: VERSION, ai, stt, tts: ttsS, devices: db.listDevices().length, mobile: mobileInfo, time: Date.now(), runtime: runtimeReport() };
+  }
+
+  /** 오래 켜 두기 상태: 켜진 시간, 메모리, 엔진 재시작 횟수 (제어판 "상태" 화면) */
+  function setupState(): { steps: Record<string, 'done' | 'skipped'>; current: string; laterAt: number | null; finishedAt: number | null; existing?: boolean } {
+    const d = { steps: {}, current: SETUP_STEPS[0], laterAt: null, finishedAt: null };
+    try { const v = JSON.parse(db.getMeta('setupWizard') ?? 'null'); return v && typeof v === 'object' ? { ...d, ...v, steps: { ...(v.steps ?? {}) } } : d; } catch { return d; }
+  }
+
+  // ---------- 날씨 (사용자가 동의하고 켰을 때만 외부 요청) ----------
+  type WeatherSettings = { enabled: boolean; placeId: string; name: string; lat: number | null; lon: number | null; consentAt: number | null };
+  function weatherSettings(): WeatherSettings {
+    const d: WeatherSettings = { enabled: false, placeId: '', name: '', lat: null, lon: null, consentAt: null };
+    try { const v = JSON.parse(db.getMeta('weather') ?? 'null'); return v && typeof v === 'object' ? { ...d, ...v } : d; } catch { return d; }
+  }
+  let weatherCache: { key: string; at: number; data: WeatherData } | null = null;
+  let weatherRequests = 0;
+  /** 날씨 자료: 30분 안에 같은 지역이면 다시 보내지 않음. 꺼져 있으면 외부 요청 없이 null */
+  async function weatherData(): Promise<{ data: WeatherData; name: string } | 'off' | 'fail'> {
+    const w = weatherSettings();
+    if (!w.enabled || !w.consentAt || w.lat == null || w.lon == null) return 'off';
+    const key = `${round2(w.lat)},${round2(w.lon)}`;
+    if (weatherCache && weatherCache.key === key && Date.now() - weatherCache.at < WEATHER_TTL_MS) return { data: weatherCache.data, name: w.name };
+    try {
+      weatherRequests++;
+      // 위도·경도와 고정 항목만 보냄 (헤더에도 기기·사용자 정보 없음)
+      const r = await fetch(weatherUrl(opts.weatherApiBase ?? 'https://api.open-meteo.com', w.lat, w.lon), { signal: AbortSignal.timeout(8000), headers: { accept: 'application/json' } });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const data = (await r.json()) as WeatherData;
+      if (!data?.daily?.time?.length) throw new Error('자료 없음');
+      weatherCache = { key, at: Date.now(), data };
+      return { data, name: w.name };
+    } catch (e: any) { log('날씨 가져오기 실패:', e.message); return 'fail'; }
+  }
+  /** 날씨 질문 → 답 (AI를 쓰지 않음: 꺼져 있거나 자료가 없으면 지어내지 않음) */
+  async function weatherAnswer(text: string): Promise<string | null> {
+    const q = parseWeatherQuestion(text);
+    if (!q) return null;
+    const got = await weatherData();
+    if (got === 'off') return WEATHER_OFF;
+    if (got === 'fail') return WEATHER_FAIL;
+    if (q === 'range') return '날씨는 오늘, 내일, 모레까지만 알려 드릴 수 있습니다.';
+    return composeWeather(got.data, q, got.name);
+  }
+
+  function checkResults(): Record<string, CheckResult> {
+    try { const v = JSON.parse(db.getMeta('checkResults') ?? '{}'); return v && typeof v === 'object' ? v : {}; } catch { return {}; }
+  }
+
+  /** 점검 도우미 자동 측정: 측정값 글과 추천 결과 (마이크는 화면에서 잰다) */
+  async function autoCheck(kind: string): Promise<{ measured: string; suggest: CheckStatus }> {
+    const t0 = Date.now();
+    const ms = () => Date.now() - t0;
+    if (kind === 'stt') {
+      try {
+        await whisper.ensureRunning();
+        const t1 = Date.now();
+        await whisper.transcribe(encodeWav({ sampleRate: 16000, samples: new Float32Array(16000) }), '', 1);
+        const answer = Date.now() - t1;
+        return { measured: `${whisper.opts.model} · 준비 ${t1 - t0}ms · 1초 소리 인식 ${answer}ms`, suggest: answer < 5000 ? 'pass' : 'partial' };
+      } catch (e: any) { return { measured: '음성 인식 엔진 오류: ' + String(e.message).slice(0, 200), suggest: 'fail' }; }
+    }
+    if (kind === 'ai') {
+      const st = await ollamaStatus(db.getSettings().ai);
+      return { measured: st.ok ? `연결됨 · ${st.model} · ${ms()}ms` : '꺼짐 · ' + st.detail.slice(0, 200), suggest: st.ok ? 'pass' : 'fail' };
+    }
+    if (kind === 'voices') {
+      const vs = (await tts.listVoices()).filter((v) => /^ko/i.test(v.culture));
+      const male = vs.some((v) => /male/i.test(v.gender) && !/female/i.test(v.gender));
+      return { measured: vs.length ? `한국어 음성 ${vs.length}개 (${vs.map((v) => v.name).join(', ').slice(0, 200)}) · 남성 음성 ${male ? '있음' : '없음'}` : '한국어 음성 없음', suggest: vs.length ? 'pass' : 'fail' };
+    }
+    if (kind === 'iphone') {
+      const names = [...clients.values()].filter((c) => c.kind === 'device').map((c: any) => c.name);
+      return { measured: names.length ? '연결됨: ' + [...new Set(names)].join(', ') : `연결된 iPhone 없음 (등록 ${db.listDevices().length}대)`, suggest: names.length ? 'pass' : 'fail' };
+    }
+    if (kind === 'uptime') {
+      const r = runtimeReport();
+      const h = r.uptimeSec / 3600;
+      const crashes = r.stt.crashes + r.wake.crashes;
+      return { measured: `켜진 시간 ${h.toFixed(1)}시간 · 메모리 ${r.memoryMB.rss}MB · 갑자기 멈춤 ${crashes}번 · AI 꺼짐 ${r.aiDowns}번`, suggest: h >= 8 && r.memoryMB.rss < 300 && crashes <= 1 ? 'pass' : 'partial' };
+    }
+    if (kind === 'firewall') {
+      if (process.platform !== 'win32') return { measured: 'Windows가 아니라서 확인할 수 없습니다', suggest: 'skip' };
+      const ps = "$r = Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue | Where-Object { $_.Program -like '*ASTRA_JARVIS*' } | Get-NetFirewallRule -ErrorAction SilentlyContinue; @($r | ForEach-Object { [pscustomobject]@{ n = $_.DisplayName; p = \"$($_.Profile)\"; a = \"$($_.Action)\"; e = \"$($_.Enabled)\" } }) | ConvertTo-Json -Compress";
+      const out = await new Promise<string>((ok) => {
+        const pr = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true });
+        let o = ''; pr.stdout.on('data', (d) => (o += d));
+        const t = setTimeout(() => pr.kill(), 15000);
+        pr.on('close', () => { clearTimeout(t); ok(o.trim()); });
+        pr.on('error', () => { clearTimeout(t); ok(''); });
+      });
+      return firewallVerdict(out);
+    }
+    return { measured: '자동으로 잴 수 없는 항목입니다', suggest: 'skip' };
+  }
+
+  function runtimeReport() {
+    const mu = process.memoryUsage();
+    const eng = (e: WhisperEngine) => ({ restarts: e.restarts, crashes: e.crashes, timeouts: e.timeouts, running: !!e.pid });
+    return {
+      startedAt, uptimeSec: Math.round((Date.now() - startedAt) / 1000),
+      memoryMB: { heap: +(mu.heapUsed / 1048576).toFixed(1), rss: +(mu.rss / 1048576).toFixed(1) },
+      stt: eng(whisper), wake: eng(wakeEngine), aiDowns, ttsCache: tts.cacheSize, clients: clients.size, notices: notices.slice(-5),
+    };
   }
 
   /**
@@ -165,7 +310,7 @@ export async function createJarvisServer(opts: ServerOptions) {
    * 호출어는 힌트 없이도 자모 유사도와 발음 사전으로 찾는다. 호출어 확인(wake)에는 힌트를 쓰지 않는다.
    */
   function sttPrompt(mode: string): string {
-    if (mode === 'wake') return '';
+    if (mode === 'wake' || mode === 'wake-test') return '';
     const wake = new Set(db.getSettings().voice.wakeWords.map((w) => w.replace(/\s/g, '')));
     const dict = db.listDictionary().filter((d) => d.confirmed && !wake.has(d.intended.replace(/\s/g, '')));
     const words = [...dict.map((d) => d.intended), ...db.frequentPhrases(15)];
@@ -248,10 +393,39 @@ export async function createJarvisServer(opts: ServerOptions) {
       const b = await readJson(req);
       const kind = b.kind === 'alarm' ? 'alarm' : 'timer';
       const due = typeof b.ms === 'number' ? Date.now() + b.ms : Number(b.due);
-      if (!Number.isFinite(due) || due < Date.now() - 1000 || due > Date.now() + 366 * 86400000) return send(res, 400, { error: '알림 시간이 올바르지 않습니다' });
-      const r = db.addReminder(kind, String(b.label ?? ''), due, who.kind === 'device' ? `iphone:${who.name}` : 'desktop');
+      // 반복 알람: 시각(due)의 시·분과 규칙으로 다음 시각을 정함 (그래서 오늘 이미 지난 시각이어도 됨)
+      const repeat = kind === 'alarm' ? normalizeRepeat(b.repeat) : '';
+      if (!Number.isFinite(due) || (!repeat && due < Date.now() - 1000) || Math.abs(due - Date.now()) > 366 * 86400000) return send(res, 400, { error: '알림 시간이 올바르지 않습니다' });
+      const at = repeat ? nextOccurrence(repeat, new Date(due).getHours(), new Date(due).getMinutes(), Date.now()) : due;
+      const r = db.addReminder(kind, String(b.label ?? ''), at, who.kind === 'device' ? `iphone:${who.name}` : 'desktop', repeat);
       broadcast({ type: 'reminders', reminders: db.pendingReminders() });
       return send(res, 200, r);
+    }
+    // 반복 규칙·시각·이름 고치기 (화면에서)
+    const remEdit = p.match(/^\/api\/reminders\/(\d+)$/);
+    if (remEdit && method === 'PUT') {
+      const r = db.getReminder(Number(remEdit[1]));
+      if (!r || r.fired) return send(res, 404, { error: '없는 알림입니다' });
+      const b = await readJson(req);
+      const repeat = r.kind === 'alarm' && b.repeat !== undefined ? normalizeRepeat(b.repeat) : r.repeat;
+      let hour = new Date(r.due).getHours(), minute = new Date(r.due).getMinutes();
+      if (typeof b.time === 'string' && /^\d{1,2}:\d{2}$/.test(b.time)) { [hour, minute] = b.time.split(':').map(Number); if (hour > 23 || minute > 59) return send(res, 400, { error: '시각이 올바르지 않습니다' }); }
+      let due = r.due;
+      if (r.kind === 'alarm' && (b.repeat !== undefined || b.time !== undefined)) due = repeat ? nextOccurrence(repeat, hour, minute, Date.now()) : nextOccurrence('daily', hour, minute, Date.now());
+      db.updateReminder(r.id, { repeat, due, label: typeof b.label === 'string' ? b.label : undefined });
+      broadcast({ type: 'reminders', reminders: db.pendingReminders() });
+      return send(res, 200, db.getReminder(r.id));
+    }
+    // 다시 알림: 울린 알람을 n분 뒤에 한 번 더 (반복 알람의 다음 회차는 그대로)
+    const snz = p.match(/^\/api\/reminders\/(\d+)\/snooze$/);
+    if (snz && method === 'POST') {
+      const r = db.getReminder(Number(snz[1]));
+      if (!r) return send(res, 404, { error: '없는 알림입니다' });
+      const minutes = Math.round(Number((await readJson(req)).minutes ?? 5));
+      if (!(minutes >= 1 && minutes <= 60)) return send(res, 400, { error: '1~60분 사이로 정해 주세요' });
+      const n = db.addReminder('timer', r.label.replace(/ \(다시 알림\)$/, '') + ' (다시 알림)', Date.now() + minutes * 60000, who.kind === 'device' ? `iphone:${who.name}` : 'desktop');
+      broadcast({ type: 'reminders', reminders: db.pendingReminders() });
+      return send(res, 200, n);
     }
     if (p === '/api/reminders' && method === 'DELETE') { db.clearReminders(); broadcast({ type: 'reminders', reminders: [] }); return send(res, 200, { ok: true }); }
     const remm = p.match(/^\/api\/reminders\/(\d+)$/);
@@ -348,7 +522,101 @@ export async function createJarvisServer(opts: ServerOptions) {
     }
 
     if (p === '/api/history' && method === 'GET') return send(res, 200, db.recentHistory(Number(url.searchParams.get('limit') ?? 100)));
-    if (p === '/api/history' && method === 'DELETE') { db.clearHistory(); broadcast({ type: 'history-cleared' }); return send(res, 200, { ok: true }); }
+    if (p === '/api/history' && method === 'DELETE') {
+      const b = await readJson(req);
+      // "이전 백업에서도 지우기"는 PC에서, 확인한 경우에만
+      if (b.backups === true && (who.kind !== 'desktop' || b.confirm !== true)) return send(res, who.kind !== 'desktop' ? 403 : 409, { error: '백업에서 지우려면 PC에서 확인이 필요합니다' });
+      db.clearHistory();
+      broadcast({ type: 'history-cleared' });
+      const scrubbed = b.backups === true ? await data.scrubBackups() : null;
+      return send(res, 200, { ok: true, backups: scrubbed });
+    }
+
+    // ----- 절전에서 돌아옴: 음성 인식 엔진이 살아 있는지 확인하고 아니면 다시 켬 -----
+    if (p === '/api/resume' && method === 'POST') {
+      let stt = true;
+      try { await whisper.ensureRunning(); } catch { stt = false; }
+      if (useLightWake()) wakeEngine.ensureRunning().catch(() => {});
+      return send(res, 200, { ok: true, stt });
+    }
+
+    // ----- 호출어 기록 -----
+    if (p === '/api/wake/log' && method === 'GET') return send(res, 200, db.listWakeLog());
+    if (p === '/api/wake/log' && method === 'DELETE') { db.deleteWakeLog(); return send(res, 200, { ok: true }); }
+    const wl = p.match(/^\/api\/wake\/log\/(\d+)$/);
+    if (wl && method === 'DELETE') { db.deleteWakeLog(Number(wl[1])); return send(res, 200, { ok: true }); }
+    if (p === '/api/wake/barge' && method === 'POST') {
+      const heard = String((await readJson(req)).heard ?? '').replace(/[\u0000-\u001f]/g, ' ').trim();
+      if (!heard) return send(res, 400, { error: '들린 말이 없습니다' });
+      db.logWake('barge', heard, 1);
+      return send(res, 200, { ok: true });
+    }
+    if (p === '/api/wake/false' && method === 'POST') {
+      // 방금 깨어난 말을 "잘못 깬 것"으로 기록 (2분이 지났으면 기록할 것 없음)
+      if (!lastWake || Date.now() - lastWake.ts > 120000) return send(res, 200, { logged: false });
+      db.logWake('false', lastWake.heard, lastWake.score);
+      const heard = lastWake.heard;
+      lastWake = null;
+      return send(res, 200, { logged: true, heard });
+    }
+
+    // ----- 업데이트 (PC에서만) -----
+    if (p.startsWith('/api/update/')) {
+      if (desktopOnly()) return;
+      try {
+        if (p === '/api/update/status' && method === 'GET') return send(res, 200, updater.status());
+        if (p === '/api/update/setting' && method === 'POST') {
+          const on = (await readJson(req)).enabled === true;
+          const st = updater.setEnabled(on);
+          return send(res, 200, on ? await updater.check() : st);
+        }
+        if (p === '/api/update/check' && method === 'POST') return send(res, 200, await updater.check(true));
+        if (p === '/api/update/download' && method === 'POST') return send(res, 200, await updater.download());
+        if (p === '/api/update/cancel' && method === 'POST') { updater.cancel(); return send(res, 200, updater.status()); }
+      } catch (e: any) { return send(res, 400, { error: e.message }); }
+      return send(res, 404, { error: '없는 API: ' + p });
+    }
+
+    // ----- 내 데이터 (PC에서만) -----
+    if (p.startsWith('/api/data/')) {
+      if (desktopOnly()) return;
+      try {
+        if (p === '/api/data/summary' && method === 'GET') return send(res, 200, data.summary());
+        if (p === '/api/data/backups/preview' && method === 'GET') return send(res, 200, { files: data.pruneCandidates(Number(url.searchParams.get('keep') ?? 0)) });
+        if (p === '/api/data/backups/keep' && method === 'POST') { const b = await readJson(req); return send(res, 200, data.setBackupKeep(b.keep, b.confirm === true)); }
+        if (p === '/api/data/export' && method === 'GET') {
+          const out = data.exportData(url.searchParams.get('recordings') === '1', VERSION);
+          const day = new Date().toISOString().slice(0, 10);
+          return send(res, 200, out, { 'content-disposition': `attachment; filename="jarvis-data-${day}.json"` });
+        }
+        const readImport = async () => { const buf = await readBody(req, 64 * 1024 * 1024); try { return JSON.parse(buf.toString('utf8')); } catch { throw new Error('가져올 수 없는 파일입니다: JSON이 아님'); } };
+        if (p === '/api/data/import/preview' && method === 'POST') return send(res, 200, data.preview(await readImport()));
+        if (p === '/api/data/import' && method === 'POST') {
+          const mode = url.searchParams.get('mode') as any;
+          const r = data.importData(await readImport(), mode, url.searchParams.get('confirm') === '1', url.searchParams.get('recordings') === '1');
+          broadcast({ type: 'sync', settings: db.getSettings(), dictionary: db.listDictionary(), history: db.recentHistory(50), profile: db.getProfile() });
+          broadcast({ type: 'memories', memories: db.listMemories() });
+          broadcast({ type: 'memos', memos: db.listMemos() });
+          return send(res, 200, r);
+        }
+        if (p === '/api/data/reset' && method === 'POST') {
+          const b = await readJson(req);
+          const r = data.resetAll(b.confirm, b.recordings === true);
+          for (const [ws, who2] of clients) if (who2.kind === 'device') ws.close(4001, 'revoked');
+          broadcast({ type: 'history-cleared' });
+          broadcast({ type: 'sync', settings: db.getSettings(), dictionary: [], history: [], profile: {} });
+          broadcast({ type: 'memories', memories: [] });
+          broadcast({ type: 'memos', memos: [] });
+          broadcast({ type: 'reminders', reminders: [] });
+          broadcast({ type: 'devices', devices: [] });
+          return send(res, 200, r);
+        }
+      } catch (e: any) {
+        if (e instanceof ConfirmRequired) return send(res, 409, { error: e.message, files: e.files, confirmRequired: true });
+        return send(res, 400, { error: e.message });
+      }
+      return send(res, 404, { error: '없는 API: ' + p });
+    }
 
     if (p === '/api/profile' && method === 'GET') return send(res, 200, db.getProfile());
     if (p === '/api/profile' && method === 'POST') {
@@ -377,17 +645,22 @@ export async function createJarvisServer(opts: ServerOptions) {
       const ac = new AbortController();
       res.on('close', () => { if (!res.writableEnded) ac.abort(); });
       const dict = db.listDictionary();
-      const variants = [...s.voice.wakeWords, ...dict.filter((d) => d.intended.replace(/\s/g, '') === '자비스').map((d) => d.heard)];
+      // 발음 사전에서 호출어로 확인된 변형 발음 (예: "차비스 → 자비스", "프라이 데이 → 프라이데이")
+      const wakeSet = new Set(s.voice.wakeWords.map((w) => w.replace(/\s/g, '')));
+      const variants = dict.filter((d) => wakeSet.has(d.intended.replace(/\s/g, ''))).map((d) => d.heard);
       const seconds = audio.samples.length / 16000;
       const recognize = async (engine: WhisperEngine) => {
         const r = await engine.transcribe(wav, sttPrompt(mode), seconds, ac.signal);
         const p = postProcessTranscript(r, { dictionary: dict, phrases: db.frequentPhrases(), correction: s.voice.pronunciationCorrection });
-        return { raw: r, ...p, wake: detectWakeWord(p.text, variants) };
+        const wake = detectWakeWord(p.text, variants, undefined, s.voice.wakeWords, s.voice.wakeExclude);
+        // "깨지 않을 말"은 발음 사전이 호출어로 고치기 전의 들린 그대로에서도 확인 (사전이 "브라이대"를 "프라이데이"로 고쳐도 깨지 않게)
+        if (wake.found && hasExcludedWake(r, s.voice.wakeExclude)) { wake.found = false; wake.rest = ''; }
+        return { raw: r, ...p, wake };
       };
       let result: Awaited<ReturnType<typeof recognize>>;
       let wakeStage: 'light' | 'confirm' | 'main' | undefined;
       try {
-        if (mode === 'wake' && useLightWake()) {
+        if ((mode === 'wake' || mode === 'wake-test') && useLightWake()) {
           // 1단계: 가벼운 base 모델로 확인 (small보다 약 3배 빠름)
           result = await recognize(wakeEngine);
           wakeStage = 'light';
@@ -400,13 +673,19 @@ export async function createJarvisServer(opts: ServerOptions) {
           }
         } else {
           result = await recognize(whisper);
-          if (mode === 'wake') wakeStage = 'main';
+          if (mode === 'wake' || mode === 'wake-test') wakeStage = 'main';
         }
       } catch (e: any) {
         if (ac.signal.aborted) { res.destroy(); return; }
         return send(res, 503, { error: e.message });
       }
       if (wakeStage) wakeStats[wakeStage]++;
+      if (mode === 'wake') {
+        // (호출어 등록 연습(wake-test)은 기록하지 않음)
+        // 깨어난 말은 잠시 기억 ("방금은 부른 게 아니야"에 씀), 거의 호출어였지만 인정하지 않은 말은 기록
+        if (result.wake.found) lastWake = { heard: result.text, score: result.wake.score, ts: Date.now() };
+        else if (result.wake.score >= WAKE_NEAR_LOG && result.text) db.logWake('near', result.text, result.wake.score);
+      }
       for (const c of result.corrections) if (c.kind !== 'phrase') db.bumpDictionary(c.from);
       if (result.text) db.logRecognition(result.raw, result.text);
       return send(res, 200, { mode, raw: result.raw, text: result.text, corrections: result.corrections, complete: isSentenceComplete(result.text), wake: result.wake, wakeStage, level, seconds });
@@ -427,21 +706,127 @@ export async function createJarvisServer(opts: ServerOptions) {
     }
     if (p === '/api/voices') return send(res, 200, await tts.listVoices());
 
+    // ----- 시작 마법사 (어디까지 했는지만 저장. 음성은 저장하지 않음) -----
+    if (p === '/api/setup' && method === 'GET') {
+      if (desktopOnly()) return;
+      const w = setupState();
+      return send(res, 200, { ...w, autoOpen: !!opts.setupWizard && !w.finishedAt && !w.existing && !(w.laterAt && w.laterAt >= startedAt) });
+    }
+    if (p === '/api/setup' && method === 'PUT') {
+      if (desktopOnly()) return;
+      const b = await readJson(req);
+      const w = setupState();
+      if (b.steps && typeof b.steps === 'object') for (const k of SETUP_STEPS) if (['done', 'skipped'].includes(b.steps[k])) w.steps[k] = b.steps[k];
+      if (SETUP_STEPS.includes(b.current)) w.current = b.current;
+      if (b.later === true) w.laterAt = Date.now();
+      if (b.finished === true) w.finishedAt = Date.now();
+      if (b.restart === true) { w.finishedAt = null; w.current = SETUP_STEPS[0]; }
+      db.setMeta('setupWizard', JSON.stringify(w));
+      return send(res, 200, w);
+    }
+
+    // ----- 날씨 설정 (켜기·지역 바꾸기는 PC에서만, 켤 때 동의 필요) -----
+    if (p === '/api/weather/settings' && method === 'GET') {
+      const w = weatherSettings();
+      return send(res, 200, { enabled: w.enabled, placeId: w.placeId, name: w.name, lat: w.lat, lon: w.lon, consentAt: w.consentAt, places: PLACES, consentText: WEATHER_CONSENT_TEXT });
+    }
+    if (p === '/api/weather/settings' && method === 'PUT') {
+      if (desktopOnly()) return;
+      const b = await readJson(req);
+      const w = weatherSettings();
+      if (b.enabled === false) { db.setMeta('weather', JSON.stringify({ ...w, enabled: false })); weatherCache = null; return send(res, 200, { ...w, enabled: false }); }
+      let place: { id: string; name: string; lat: number; lon: number } | undefined = PLACES.find((x) => x.id === b.placeId);
+      if (!place && typeof b.lat === 'number' && typeof b.lon === 'number' && Math.abs(b.lat) <= 90 && Math.abs(b.lon) <= 180) place = { id: 'custom', name: String(b.name ?? '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 20) || '내 지역', lat: round2(b.lat), lon: round2(b.lon) };
+      if (!place && w.lat != null) place = { id: w.placeId, name: w.name, lat: w.lat, lon: w.lon! };
+      if (!place) return send(res, 400, { error: '지역을 골라 주세요' });
+      // 처음 켤 때는 안내를 보고 동의해야 함
+      if (b.enabled === true && !w.consentAt && b.consent !== true) return send(res, 400, { error: '날씨를 켜려면 안내를 읽고 동의해 주세요' });
+      const next = { enabled: b.enabled === true ? true : w.enabled, placeId: place.id, name: place.name, lat: round2(place.lat), lon: round2(place.lon), consentAt: b.consent === true ? Date.now() : w.consentAt };
+      db.setMeta('weather', JSON.stringify(next));
+      weatherCache = null;
+      return send(res, 200, next);
+    }
+    if (p === '/api/weather' && method === 'GET') {
+      const day = Math.max(0, Math.min(2, Number(url.searchParams.get('day') ?? 0) | 0));
+      const got = await weatherData();
+      if (got === 'off') return send(res, 200, { enabled: false, text: WEATHER_OFF });
+      if (got === 'fail') return send(res, 200, { enabled: true, ok: false, text: WEATHER_FAIL });
+      return send(res, 200, { enabled: true, ok: true, text: composeWeather(got.data, { dayOffset: day, focus: 'general' }, got.name), requests: weatherRequests });
+    }
+
+    // ----- 실기 점검 도우미 (결과는 PC 데이터 폴더에만) -----
+    if (p === '/api/check' && method === 'GET') return send(res, 200, { items: CHECK_ITEMS, results: checkResults() });
+    const chk = p.match(/^\/api\/check\/item\/([\w-]+)$/);
+    if (chk && method === 'PUT') {
+      const item = CHECK_ITEMS.find((i) => i.id === chk[1]);
+      if (!item) return send(res, 404, { error: '없는 점검 항목입니다' });
+      // iPhone은 iPhone 항목만 기록할 수 있음
+      if (who.kind === 'device' && item.device !== 'iphone') return send(res, 403, { error: 'PC에서 기록하는 항목입니다' });
+      const r = sanitizeResult(item.id, await readJson(req), who.kind === 'device' ? who.name : 'PC');
+      if (!r) return send(res, 400, { error: '결과를 알 수 없습니다' });
+      const all = { ...checkResults(), [item.id]: r };
+      db.setMeta('checkResults', JSON.stringify(all));
+      broadcast({ type: 'check', results: all });
+      return send(res, 200, all);
+    }
+    if (chk && method === 'DELETE') {
+      if (desktopOnly()) return;
+      const all = checkResults(); delete all[chk[1]];
+      db.setMeta('checkResults', JSON.stringify(all));
+      broadcast({ type: 'check', results: all });
+      return send(res, 200, all);
+    }
+    if (p === '/api/check' && method === 'DELETE') {
+      if (desktopOnly()) return;
+      if ((await readJson(req)).confirm !== true) return send(res, 400, { error: '확인이 필요합니다' });
+      db.setMeta('checkResults', '{}');
+      broadcast({ type: 'check', results: {} });
+      return send(res, 200, {});
+    }
+    const auto = p.match(/^\/api\/check\/auto\/(\w+)$/);
+    if (auto && method === 'POST') {
+      if (desktopOnly()) return;
+      return send(res, 200, await autoCheck(auto[1]));
+    }
+    if (p === '/api/check/report' && method === 'POST') {
+      if (desktopOnly()) return;
+      const now = new Date();
+      const content = checkReport(checkResults(), { version: VERSION, date: now, device: `${process.platform} · CPU ${cpus().length}개 · 메모리 ${Math.round(totalmem() / 1073741824)}GB` });
+      const file = join(opts.dataDir, reportFileName(now));
+      writeFileSync(file, content, 'utf8');
+      log('점검 결과 저장:', file);
+      return send(res, 200, { file, content });
+    }
+
     // ----- AI 대화 (스트리밍) -----
     if (p === '/api/chat' && method === 'POST') {
       const b = await readJson(req);
       const text = String(b.text ?? '').trim().slice(0, 2000);
       if (!text) return send(res, 400, { error: '내용이 없습니다' });
+      // 날씨 질문은 AI에 보내지 않음 (실제 자료로만 답하고, 꺼져 있으면 꺼져 있다고)
+      const wa = b.mode === 'easier' ? null : await weatherAnswer(text);
+      if (wa) {
+        const source = who.kind === 'device' ? `iphone:${who.name}` : 'desktop';
+        broadcast({ type: 'history', row: db.addHistory('user', text, source) });
+        broadcast({ type: 'history', row: db.addHistory('assistant', wa, source) });
+        res.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' });
+        res.write(JSON.stringify({ type: 'sentence', text: wa }) + '\n');
+        return void res.end(JSON.stringify({ type: 'done', reply: wa, model: 'weather' }) + '\n');
+      }
       const s = db.getSettings();
       const st = await ollamaStatus(s.ai);
       if (!st.ok || !st.model) return send(res, 503, { error: st.detail });
       const source = who.kind === 'device' ? `iphone:${who.name}` : 'desktop';
       const history = db.recentHistory(s.ai.historyTurns * 2);
       const memo = memoryPrompt(db.listMemories(), db.getMeta('historySummary'));
-      const messages: ChatMessage[] = [{ role: 'system', content: s.ai.systemPrompt + `\n현재 시각: ${new Date().toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' })}` + (memo ? '\n\n' + memo : '') }];
+      // 시스템 프롬프트에는 바뀌지 않는 내용만 둔다. 현재 시각처럼 매번 바뀌는 내용은 마지막 질문에 붙인다:
+      // 앞부분(시스템 프롬프트 + 대화 기록)이 지난번과 같으면 Ollama가 계산을 재사용해 첫 문장이 빨라진다
+      const messages: ChatMessage[] = [{ role: 'system', content: s.ai.systemPrompt + '\n' + NO_WEATHER_GUESS + (memo ? '\n\n' + memo : '') }];
       for (const h of history) messages.push({ role: h.role, content: h.text });
+      const now = new Date().toLocaleString('ko-KR', { timeZone: 'Asia/Seoul', dateStyle: 'full', timeStyle: 'short' });
       let userContent = text;
       if (b.mode === 'easier') userContent = `${text}\n(방금 답변을 초등학생도 이해할 수 있게 더 쉽고 짧게 다시 설명해 주세요.)`;
+      messages.push({ role: 'system', content: `현재 시각: ${now}` });
       messages.push({ role: 'user', content: userContent });
       const userRow = db.addHistory('user', text, source);
       db.rememberPhrase(text);
@@ -609,13 +994,23 @@ export async function createJarvisServer(opts: ServerOptions) {
 
   // ---------- 알람 스케줄러 (재시작해도 유지) ----------
   // 꺼져 있는 동안 지난 알림: 12시간 이내면 "놓친 알림"으로 바로 알리고, 그보다 오래되면 조용히 정리
-  for (const r of db.dueReminders(Date.now())) if (Date.now() - r.due > 12 * 3600000) db.markReminderFired(r.id);
+  // 반복 알람은 기록을 남기지 않고 다음 시각으로 옮김 (여러 번 놓쳐도 쌓이지 않음)
+  // 반복 알람은 "가장 최근에 놓친 회차"가 12시간 이내인지로 판단 (사흘 꺼져 있었어도 오늘 아침 것은 알림)
+  for (const r of db.dueReminders(Date.now())) {
+    const h = new Date(r.due).getHours(), m = new Date(r.due).getMinutes();
+    const latest = r.repeat ? lastOccurrence(r.repeat, h, m, Date.now()) ?? r.due : r.due;
+    if (Date.now() - latest <= 12 * 3600000) continue;
+    if (r.repeat) db.moveReminder(r.id, nextOccurrence(r.repeat, h, m, Date.now()));
+    else db.markReminderFired(r.id);
+  }
   const schedulerStart = Date.now();
   const fireDue = () => {
     // 시작 직후에는 화면(오버레이/iPhone)이 연결될 때까지 최대 20초 기다렸다가 알린다 (아무도 못 듣는 알림 방지)
     if (clients.size === 0 && Date.now() - schedulerStart < 20000) return;
     for (const r of db.dueReminders(Date.now())) {
-      db.markReminderFired(r.id);
+      // 반복 알람: 지금 이후의 다음 회차로 옮김 → 꺼져 있는 동안 여러 번 지났어도 한 번만 알림
+      if (r.repeat) db.moveReminder(r.id, nextOccurrence(r.repeat, new Date(r.due).getHours(), new Date(r.due).getMinutes(), Date.now()));
+      else db.markReminderFired(r.id);
       const missed = Date.now() - r.due > 60000;
       broadcast({ type: 'reminder', reminder: r, missed });
       broadcast({ type: 'reminders', reminders: db.pendingReminders() });
@@ -623,17 +1018,32 @@ export async function createJarvisServer(opts: ServerOptions) {
       log('알림:', r.label);
     }
   };
+  // AI 엔진(Ollama) 상태 감시: 꺼지거나 다시 켜지면 알림 (상태가 바뀔 때만, 처음부터 없던 경우에는 알리지 않음)
+  let aiOk: boolean | null = null;
+  const watchAi = async () => {
+    const st = await ollamaStatus(db.getSettings().ai).catch(() => ({ ok: false }) as any);
+    if (aiOk === true && !st.ok) aiDowns++;
+    if (aiOk === true && !st.ok) notice('AI 엔진(Ollama)이 꺼졌습니다. 대화는 안 되지만 알람·메모·음성 인식은 계속 동작합니다. Ollama를 다시 켜 주세요.');
+    if (aiOk === false && st.ok) notice('AI 엔진(Ollama)이 다시 연결되었습니다.', 'info');
+    aiOk = st.ok;
+  };
+  const aiWatch = setInterval(() => { watchAi().catch(() => {}); }, opts.aiWatchMs ?? 60000);
+  aiWatch.unref?.();
+  watchAi().catch(() => {});
+
   const scheduler = setInterval(fireDue, 1000);
 
   // 음성 인식 엔진 미리 시작 (실패해도 앱은 계속)
   whisper.ensureRunning().then(() => log('음성 인식 엔진 준비됨'), (e) => log('음성 인식 엔진:', e.message));
 
   return {
-    db, bus, whisper, wakeEngine, wakeStats, tts, desktopToken, desktopUrl, desktopPort, mobileInfo, broadcast,
+    db, data, updater, bus, whisper, wakeEngine, wakeStats, tts, desktopToken, desktopUrl, desktopPort, mobileInfo, broadcast,
     async close() {
       clearInterval(scheduler);
-      whisper.stop();
-      wakeEngine.stop();
+      clearInterval(aiWatch);
+      updater.stop();
+      whisper.dispose();
+      wakeEngine.dispose();
       for (const ws of clients.keys()) ws.terminate();
       for (const ac of activeChats) ac.abort();
       // 처리 중인 요청·열어 둔 연결(keep-alive)이 끝나기를 기다리지 않고 닫는다 (기다리면 프로그램이 꺼지지 않고 멈출 수 있음)

@@ -1,6 +1,8 @@
 // 서버 API 클라이언트 (토큰 인증, 자동 재연결 WebSocket)
 import type { AllSettings } from '../../shared/settings';
 import type { DictEntry } from '../../shared/korean';
+import { PROBE_TIMEOUT_MS, type ProbeResult } from '../../shared/connection';
+import type { CheckItem, CheckResult, CheckStatus } from '../../shared/checklist';
 
 declare global {
   interface Window {
@@ -44,6 +46,19 @@ export class JarvisApi {
   async json<T = any>(path: string, init: RequestInit = {}): Promise<T> { return (await this.req(path, init)).json(); }
 
   health() { return this.json('/api/health'); }
+  /** 연결 확인: 걸린 시간과 시간 초과 여부까지 돌려줌 (끊긴 이유 추정용) */
+  async probe(): Promise<ProbeResult & { body?: any }> {
+    const t0 = performance.now();
+    const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+    try {
+      const r = await fetch(this.base + '/api/health', { cache: 'no-store', headers: this.token ? { 'x-jarvis-token': this.token } : {}, signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+      const elapsedMs = performance.now() - t0;
+      if (!r.ok) return { ok: false, status: r.status, elapsedMs, timedOut: false, online };
+      return { ok: true, status: r.status, elapsedMs, timedOut: false, online, body: await r.json().catch(() => null) };
+    } catch (e: any) {
+      return { ok: false, elapsedMs: performance.now() - t0, timedOut: e?.name === 'TimeoutError' || e?.name === 'AbortError', online };
+    }
+  }
   settings() { return this.json<AllSettings>('/api/settings'); }
   saveSettings(patch: Partial<{ [K in keyof AllSettings]: Partial<AllSettings[K]> }>) { return this.json<AllSettings>('/api/settings', { method: 'PUT', body: JSON.stringify(patch) }); }
   resetSettings() { return this.json<AllSettings>('/api/settings/reset', { method: 'POST' }); }
@@ -51,7 +66,42 @@ export class JarvisApi {
   addDictionary(heard: string, intended: string) { return this.json<DictEntry>('/api/dictionary', { method: 'POST', body: JSON.stringify({ heard, intended }) }); }
   deleteDictionary(id: number) { return this.json(`/api/dictionary/${id}`, { method: 'DELETE' }); }
   history(limit = 100) { return this.json<any[]>(`/api/history?limit=${limit}`); }
-  clearHistory() { return this.json('/api/history', { method: 'DELETE' }); }
+  clearHistory(opts: { backups?: boolean; confirm?: boolean } = {}) { return this.json<{ ok: boolean; backups: { files: number; removed: number } | null }>('/api/history', { method: 'DELETE', body: JSON.stringify(opts) }); }
+  /** 절전에서 돌아옴: 서버가 음성 인식 엔진을 확인·다시 켬 */
+  resume() { return this.json<{ ok: boolean; stt: boolean }>('/api/resume', { method: 'POST', body: '{}' }); }
+  // ----- 날씨 (켜기는 PC에서, 동의 필요) -----
+  weatherSettings() { return this.json<any>('/api/weather/settings'); }
+  saveWeather(p: { enabled?: boolean; consent?: boolean; placeId?: string; lat?: number; lon?: number; name?: string }) { return this.json('/api/weather/settings', { method: 'PUT', body: JSON.stringify(p) }); }
+  weatherNow(day = 0) { return this.json<{ enabled: boolean; ok?: boolean; text: string }>(`/api/weather?day=${day}`); }
+  // ----- 시작 마법사 (PC 전용) -----
+  setup() { return this.json<{ steps: Record<string, 'done' | 'skipped'>; current: any; finishedAt: number | null; laterAt: number | null; autoOpen: boolean }>('/api/setup'); }
+  saveSetup(p: { steps?: Record<string, string>; current?: string; later?: boolean; finished?: boolean; restart?: boolean }) { return this.json('/api/setup', { method: 'PUT', body: JSON.stringify(p) }); }
+  // ----- 실기 점검 도우미 -----
+  check() { return this.json<{ items: CheckItem[]; results: Record<string, CheckResult> }>('/api/check'); }
+  saveCheck(id: string, r: { status: CheckStatus; note: string; measured?: string }) { return this.json<Record<string, CheckResult>>(`/api/check/item/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(r) }); }
+  resetCheck() { return this.json('/api/check', { method: 'DELETE', body: JSON.stringify({ confirm: true }) }); }
+  autoCheck(kind: string) { return this.json<{ measured: string; suggest: CheckStatus }>(`/api/check/auto/${encodeURIComponent(kind)}`, { method: 'POST', body: '{}' }); }
+  checkReport() { return this.json<{ file: string; content: string }>('/api/check/report', { method: 'POST', body: '{}' }); }
+  // ----- 호출어 기록 -----
+  wakeLog() { return this.json<Array<{ id: number; kind: 'false' | 'near' | 'barge'; heard: string; score: number; ts: number }>>('/api/wake/log'); }
+  clearWakeLog(id?: number) { return this.json(id ? `/api/wake/log/${id}` : '/api/wake/log', { method: 'DELETE' }); }
+  /** 말하는 중 끼어들어 멈춘 말을 호출어 기록에 남김 (잘못 멈췄으면 사용자가 보고 고침) */
+  logBarge(heard: string) { return this.json('/api/wake/barge', { method: 'POST', body: JSON.stringify({ heard }) }); }
+  reportFalseWake() { return this.json<{ logged: boolean; heard?: string }>('/api/wake/false', { method: 'POST', body: '{}' }); }
+  // ----- 업데이트 (PC 전용) -----
+  updateStatus() { return this.json<any>('/api/update/status'); }
+  updateSetting(enabled: boolean) { return this.json<any>('/api/update/setting', { method: 'POST', body: JSON.stringify({ enabled }) }); }
+  updateCheck() { return this.json<any>('/api/update/check', { method: 'POST', body: '{}' }); }
+  updateDownload() { return this.json<any>('/api/update/download', { method: 'POST', body: '{}' }); }
+  updateCancel() { return this.json<any>('/api/update/cancel', { method: 'POST', body: '{}' }); }
+  // ----- 내 데이터 (PC 전용) -----
+  dataSummary() { return this.json<any>('/api/data/summary'); }
+  backupPreview(keep: number) { return this.json<{ files: string[] }>('/api/data/backups/preview?keep=' + keep); }
+  setBackupKeep(keep: number, confirm: boolean) { return this.json<{ keep: number; deleted: string[] }>('/api/data/backups/keep', { method: 'POST', body: JSON.stringify({ keep, confirm }) }); }
+  async exportData(recordings: boolean): Promise<Blob> { return (await this.req('/api/data/export' + (recordings ? '?recordings=1' : ''))).blob(); }
+  importPreview(text: string) { return this.json<any>('/api/data/import/preview', { method: 'POST', body: text }); }
+  importData(text: string, mode: 'merge' | 'replace', recordings: boolean) { return this.json<any>(`/api/data/import?mode=${mode}&confirm=1${recordings ? '&recordings=1' : ''}`, { method: 'POST', body: text }); }
+  resetAllData(confirm: string, recordings: boolean) { return this.json<{ backup: string; recordings: number }>('/api/data/reset', { method: 'POST', body: JSON.stringify({ confirm, recordings }) }); }
   profile() { return this.json<Record<string, any>>('/api/profile'); }
   saveProfile(p: Record<string, any>) { return this.json('/api/profile', { method: 'POST', body: JSON.stringify(p) }); }
   recognitions() { return this.json<any[]>('/api/recognitions'); }
@@ -63,9 +113,13 @@ export class JarvisApi {
   historySummary() { return this.json<{ summary: string; count: number }>('/api/history/summary'); }
   summarizeHistory(deleteOriginal: boolean) { return this.json<{ summary: string; summarized: number; deleted: number }>('/api/history/summarize', { method: 'POST', body: JSON.stringify({ deleteOriginal }) }); }
   reminders() { return this.json<any[]>('/api/reminders'); }
-  addReminder(r: { kind: 'timer' | 'alarm'; label: string; ms?: number; due?: number }) { return this.json('/api/reminders', { method: 'POST', body: JSON.stringify(r) }); }
+  addReminder(r: { kind: 'timer' | 'alarm'; label: string; ms?: number; due?: number; repeat?: string }) { return this.json('/api/reminders', { method: 'POST', body: JSON.stringify(r) }); }
   deleteReminder(id: number) { return this.json(`/api/reminders/${id}`, { method: 'DELETE' }); }
   clearReminders() { return this.json('/api/reminders', { method: 'DELETE' }); }
+  /** 반복 규칙·시각("07:30")·이름 고치기 */
+  updateReminder(id: number, p: { repeat?: string; time?: string; label?: string }) { return this.json(`/api/reminders/${id}`, { method: 'PUT', body: JSON.stringify(p) }); }
+  /** 울린 알람을 n분 뒤에 다시 */
+  snoozeReminder(id: number, minutes = 5) { return this.json(`/api/reminders/${id}/snooze`, { method: 'POST', body: JSON.stringify({ minutes }) }); }
   memos() { return this.json<any[]>('/api/memos'); }
   addMemo(text: string) { return this.json('/api/memos', { method: 'POST', body: JSON.stringify({ text }) }); }
   deleteMemo(id: number) { return this.json(`/api/memos/${id}`, { method: 'DELETE' }); }
@@ -83,7 +137,7 @@ export class JarvisApi {
   removeDevice(id: string) { return this.json(`/api/devices/${id}`, { method: 'DELETE' }); }
   voices() { return this.json<any[]>('/api/voices'); }
 
-  async stt(wav: Uint8Array, mode: 'wake' | 'utterance' | 'test'): Promise<{ raw: string; text: string; corrections: any[]; complete: boolean; wake: { found: boolean; rest: string; score: number }; level: number; seconds: number }> {
+  async stt(wav: Uint8Array, mode: 'wake' | 'utterance' | 'test' | 'wake-test'): Promise<{ raw: string; text: string; corrections: any[]; complete: boolean; wake: { found: boolean; rest: string; score: number }; level: number; seconds: number }> {
     const r = await this.req(`/api/stt?mode=${mode}`, { method: 'POST', body: wav as unknown as BodyInit, headers: { 'content-type': 'audio/wav' } });
     return r.json();
   }
@@ -121,11 +175,13 @@ export class JarvisApi {
   }
 
   /** 실시간 동기화 WebSocket (끊기면 자동 재연결) */
-  connect(onMessage: (m: any) => void, onStatus: (connected: boolean) => void): { send: (m: any) => void; close: () => void } {
+  connect(onMessage: (m: any) => void, onStatus: (connected: boolean) => void): { send: (m: any) => void; close: () => void; reconnect: () => void } {
     let ws: WebSocket | null = null;
     let closed = false;
     let delay = 1000;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const open = () => {
+      clearTimeout(timer);
       if (closed) return;
       const url = this.base.replace(/^http/, 'ws') + '/ws?token=' + encodeURIComponent(this.token ?? '');
       ws = new WebSocket(url);
@@ -134,7 +190,7 @@ export class JarvisApi {
       ws.onclose = (e) => {
         onStatus(false);
         if (e.code === 4001) { onMessage({ type: 'revoked' }); return; }
-        if (!closed) setTimeout(open, delay);
+        if (!closed) timer = setTimeout(open, delay);
         delay = Math.min(delay * 1.7, 15000);
       };
       ws.onerror = () => ws?.close();
@@ -142,7 +198,9 @@ export class JarvisApi {
     open();
     return {
       send: (m) => { if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m)); },
-      close: () => { closed = true; ws?.close(); },
+      close: () => { closed = true; clearTimeout(timer); ws?.close(); },
+      // 잠금·절전에서 돌아왔을 때: 끊겨 있으면 기다리지 않고 바로 다시 연결
+      reconnect: () => { if (!closed && ws?.readyState !== WebSocket.OPEN && ws?.readyState !== WebSocket.CONNECTING) { delay = 1000; open(); } },
     };
   }
 }

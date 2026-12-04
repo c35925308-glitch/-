@@ -68,23 +68,35 @@ export interface WakeResult {
 // 호출어와 비슷하지만 흔히 쓰이는 단어 (오작동 방지)
 const WAKE_EXCLUDE = ['서비스', '써비스', '자비', '재비', '사비스', '바비스', '자비심'];
 
-export function detectWakeWord(text: string, extraVariants: string[] = [], threshold = 0.72): WakeResult {
-  const variants = [...WAKE_BASE, ...extraVariants.map((v) => compact(v).toLowerCase())].filter(Boolean);
+/**
+ * wakeWords: 사용자가 정한 호출어 (기본 "자비스"). "자비스"가 들어 있으면 자주 틀리게 들리는 발음과
+ * 헷갈리는 말("서비스")도 함께 쓴다. exclude: 사용자가 "이 말에는 깨지 마"라고 정한 발음.
+ */
+export function detectWakeWord(text: string, extraVariants: string[] = [], threshold = 0.72, wakeWords: string[] = ['자비스'], exclude: string[] = []): WakeResult {
+  const own = wakeWords.map((w) => compact(w).toLowerCase()).filter(Boolean);
+  const jarvis = own.includes('자비스');
+  const variants = [...new Set([...own, ...(jarvis ? WAKE_BASE : []), ...extraVariants.map((v) => compact(v).toLowerCase())])].filter(Boolean);
+  const excluded = new Set([...(jarvis ? WAKE_EXCLUDE : []), ...exclude.map((x) => compact(x).toLowerCase())].filter(Boolean));
+  const longest = Math.max(5, ...variants.map((v) => v.length + 1));
   const words = normalizeSpaces(text.replace(/[.,!?~…"'“”]/g, ' ')).split(' ').filter(Boolean);
   let best: WakeResult = { found: false, rest: '', score: 0 };
   for (let i = 0; i < words.length; i++) {
-    const w = words[i].toLowerCase();
-    // "자비스야", "자비스님", "자비스," 등 조사/호칭 허용: 앞부분 2~4음절을 검사
-    const candidates = new Set<string>([w]);
-    for (let len = 2; len <= Math.min(5, w.length); len++) candidates.add(w.slice(0, len));
-    for (const c of candidates) {
-      if (WAKE_EXCLUDE.includes(c)) continue;
-      for (const v of variants) {
-        const s = c === v ? 1 : similarity(c, v);
-        if (s > best.score) {
-          const suffix = w.slice(c.length).replace(/^(야|아|님|씨|요)/, '');
-          const rest = normalizeSpaces([suffix, ...words.slice(i + 1)].join(' '));
-          best = { found: s >= threshold, rest, score: s };
+    // 두 단어로 된 호출어("헤이 자비스")와 띄어 쓴 인식 결과("프라이 데이")도 찾도록 다음 단어와 붙여서도 검사
+    for (const span of [1, 2]) {
+      if (i + span > words.length) continue;
+      const w = words.slice(i, i + span).join('').toLowerCase();
+      // "자비스야", "자비스님", "자비스," 등 조사/호칭 허용: 앞부분을 검사
+      const candidates = new Set<string>([w]);
+      for (let len = 2; len <= Math.min(longest, w.length); len++) candidates.add(w.slice(0, len));
+      for (const c of candidates) {
+        if (excluded.has(c) || excluded.has(w)) continue;
+        for (const v of variants) {
+          const s = c === v ? 1 : similarity(c, v);
+          if (s > best.score) {
+            const suffix = w.slice(c.length).replace(/^(야|아|님|씨|요)/, '');
+            const rest = normalizeSpaces([suffix, ...words.slice(i + span)].join(' '));
+            best = { found: s >= threshold, rest, score: s };
+          }
         }
       }
     }
@@ -92,6 +104,65 @@ export function detectWakeWord(text: string, extraVariants: string[] = [], thres
   }
   if (!best.found) best.rest = '';
   return best;
+}
+
+/**
+ * 호출어 등록: 들린 글에서 호출어에 가장 가까운 부분(한 단어 또는 붙은 두세 단어)을 찾는다.
+ * 예: 호출어 "프라이데이", 들린 글 "브라이 데이" → { heard: "브라이 데이", score: 0.8 }
+ */
+export function bestWakeMatch(text: string, wakeWord: string): { heard: string; score: number } {
+  const target = compact(wakeWord).toLowerCase();
+  const words = normalizeSpaces(text.replace(/[.,!?~…"'“”]/g, ' ')).split(' ').filter(Boolean);
+  let best = { heard: '', score: 0 };
+  for (let i = 0; i < words.length; i++) {
+    for (const span of [1, 2, 3]) {
+      if (i + span > words.length) continue;
+      const whole = words.slice(i, i + span).join(' ');
+      // 부를 때 붙인 "야/님"은 떼고 비교 ("자비스야" → "자비스"). 단 호출어 자체가 그 글자로 끝나면("비서야") 떼지 않음
+      for (const heard of new Set([whole, whole.replace(/(야|아|님|씨|요)$/, '')])) {
+        if (!heard) continue;
+        const c = compact(heard).toLowerCase();
+        const s = c === target ? 1 : similarity(c, target);
+        if (s > best.score || (s === best.score && heard.length > best.heard.length)) best = { heard, score: s };
+      }
+    }
+  }
+  return best;
+}
+
+/** 들린 그대로의 글(발음 사전으로 고치기 전)에 "깨지 않을 말"이 들어 있는지 (한 단어 또는 붙은 두 단어) */
+export function hasExcludedWake(rawText: string, exclude: string[]): boolean {
+  if (!exclude.length) return false;
+  const ex = new Set(exclude.map((x) => compact(x).toLowerCase()).filter(Boolean));
+  const words = normalizeSpaces(rawText.replace(/[.,!?~…"'“”]/g, ' ')).split(' ').filter(Boolean).map((w) => compact(w).toLowerCase());
+  for (let i = 0; i < words.length; i++) {
+    for (const w of [words[i], words[i] + (words[i + 1] ?? '')]) {
+      if (ex.has(w) || ex.has(w.replace(/(야|아|님|씨|요)$/, ''))) return true;
+    }
+  }
+  return false;
+}
+
+// 호출어로 쓰기에는 평소에 너무 자주 하는 말 (오작동 경고)
+const COMMON_WORDS = ['안녕', '안녕하세요', '여보세요', '엄마', '아빠', '여보', '자기야', '오늘', '내일', '저기', '저기요', '여기요', '이봐', '야', '친구', '선생님', '사장님', '아니', '그래', '알았어', '좋아', '시작', '멈춰', '확인', '네', '응'];
+
+/** 호출어 입력 정리: 앞뒤 공백, 연속 공백, 기호 제거. 한글·영문·숫자·공백만, 12자까지 */
+export function normalizeWakeWord(s: string): string {
+  return normalizeSpaces(String(s ?? '').replace(/[^\p{L}\p{N}\s]/gu, ' ')).slice(0, 12).trim();
+}
+
+/** 새 호출어에 대한 경고 (빈 배열이면 문제 없음) */
+export function wakeWordWarnings(word: string): string[] {
+  const w = compact(normalizeWakeWord(word));
+  const out: string[] = [];
+  if (!w) return ['호출어를 입력하세요.'];
+  const hangul = (w.match(/[가-힣]/g) ?? []).length;
+  const syllables = hangul + Math.ceil(w.replace(/[가-힣]/g, '').length / 2);
+  if (syllables < 3) out.push('짧은 호출어는 다른 말에 잘못 반응하기 쉽습니다. 3음절 이상을 권합니다.');
+  if (COMMON_WORDS.includes(w)) out.push('평소에 자주 하는 말이라 부르지 않았는데도 깨어날 수 있습니다.');
+  else if (COMMON_WORDS.some((c) => c.length >= 2 && similarity(w, c) >= 0.8)) out.push('자주 하는 말과 발음이 비슷해 잘못 반응할 수 있습니다.');
+  if (compact(w) !== '자비스' && similarity(w, '서비스') >= 0.72) out.push('"서비스"와 발음이 비슷합니다.');
+  return out;
 }
 
 // 한국어 문장이 끝났다고 볼 수 있는 어미 (평서/의문/명령/청유)
@@ -263,7 +334,8 @@ export function isSelfEcho(transcript: string, recentJarvisSpeech: string[], thr
 
 /** 답변 텍스트를 TTS용 문장 단위로 나눈다 */
 export function splitSentences(text: string): string[] {
-  return (text.match(/[^.!?。\n]+[.!?。]*|\n+/g) ?? [])
+  // 숫자 사이의 점(1.5, 0.033)은 문장 끝이 아님 (문장마다 음성을 만들 때 "1." / "5리터"로 나뉘던 문제)
+  return (text.match(/(?:[^.!?。\n]|\.(?=\d))+[.!?。]*|\n+/g) ?? [])
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
 }

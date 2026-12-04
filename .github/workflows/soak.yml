@@ -1,0 +1,64 @@
+# 오래 켜 두기 시험: 실제 whisper.cpp로 "호출 → 질문 → 답변 → 음성 합성"을 반복하며 메모리·엔진 재시작·응답 시간 기록
+# 손으로 실행(시간 지정 가능)하거나 매주 한 번 자동 실행. 결과 JSON은 아티팩트로 저장.
+name: Soak
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: '반복할 시간(분)'
+        default: '20'
+  schedule:
+    - cron: '17 19 * * 0'
+
+permissions:
+  contents: read
+
+env:
+  WHISPER_VERSION: v1.8.2
+  WHISPER_TEST_MODEL: ggml-small.bin
+
+jobs:
+  soak:
+    name: Linux - 오래 켜 두기 시험
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: 라이브러리 설치
+        run: npm ci
+      - name: 음성 합성(espeak-ng)
+        run: sudo apt-get update && sudo apt-get install -y espeak-ng
+      - name: whisper.cpp 캐시 (CI와 같은 키)
+        id: whisper-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/whisper
+          key: whisper-${{ runner.os }}-${{ env.WHISPER_VERSION }}-${{ env.WHISPER_TEST_MODEL }}-base-portable
+      - name: whisper.cpp 빌드 + 모델 내려받기
+        if: steps.whisper-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch "$WHISPER_VERSION" https://github.com/ggml-org/whisper.cpp ~/whisper/src
+          cmake -S ~/whisper/src -B ~/whisper/build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF
+          cmake --build ~/whisper/build -j 4 --target whisper-server
+          mkdir -p ~/whisper/models
+          curl -L --fail --retry 3 -o ~/whisper/models/$WHISPER_TEST_MODEL https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$WHISPER_TEST_MODEL
+          curl -L --fail --retry 3 -o ~/whisper/models/ggml-base.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin
+          rm -rf ~/whisper/src
+      - name: 오래 켜 두기 시험
+        env:
+          WHISPER_SERVER_BIN: /home/runner/whisper/build/bin/whisper-server
+          MODELS_DIR: /home/runner/whisper/models
+          MINUTES: ${{ github.event.inputs.minutes || '20' }}
+        run: node --expose-gc scripts/soak.mjs --minutes "$MINUTES" --interval 10 --out soak-result.json
+      - name: 결과 저장
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: soak-result
+          path: soak-result.json
+          if-no-files-found: ignore
