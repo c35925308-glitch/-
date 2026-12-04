@@ -42,7 +42,7 @@ progress { width:100%; height:18px; accent-color:var(--accent); }
 video { width:100%; max-width:320px; aspect-ratio:9/16; background:#000; border-radius:12px; }
 .copy { position:relative; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:10px 12px; margin:6px 0; }
 .copy button { position:absolute; top:6px; right:6px; font-size:13px; padding:4px 10px; min-height:0; }
-.thumbs { display:flex; gap:10px; } .thumbs img { width:30%; border-radius:8px; aspect-ratio:9/16; object-fit:cover; }
+.thumbs { display:flex; gap:10px; } .thumbs a { flex:1; min-width:0; } .thumbs img { width:100%; display:block; border-radius:8px; aspect-ratio:9/16; object-fit:cover; }
 .issue.error { color:var(--err); } .issue.warn { color:var(--warn); } .issue.info { color:var(--muted); }
 .hidden { display:none !important; }
 .notice { border-left:4px solid var(--accent); padding:8px 12px; background:var(--bg); border-radius:6px; font-size:15px; }
@@ -97,7 +97,7 @@ table { border-collapse:collapse; width:100%; font-size:14px; } td, th { border-
         <div class="card hidden" id="result">
           <h2>완성 <span id="qaBadge" class="badge"></span></h2>
           <div class="result">
-            <div><video id="video" controls playsinline></video>
+            <div><video id="video" controls playsinline preload="metadata"></video>
               <p><a id="dl" class="btn" download>MP4 내려받기</a> <button class="btn" id="capcut">CapCut으로 내보내기</button></p><p id="capcutMsg" class="muted"></p></div>
             <div id="yt"></div>
           </div>

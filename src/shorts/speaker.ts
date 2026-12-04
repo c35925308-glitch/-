@@ -61,6 +61,14 @@ export function assignSpeakers(utterances: Utterance[], tracks: Track[], opts: S
     for (const u of utterances) { const c = ratioOf.get(u.id)!; if (c[0] && c[0].ratio >= 2.5 && (c.length === 1 || c[0].ratio / Math.max(1e-6, c[1].ratio) >= 1.5)) { const arr = by.get(c[0].id) ?? []; arr.push(meanDb(opts.audio, u.start, u.end)); by.set(c[0].id, arr); } }
     for (const [id, arr] of by) if (arr.length >= 3) level.set(id, median(arr));
   }
+  // 사람마다 '확실히 말할 때'의 입 움직임 정도: 듣는 사람이 웃거나 반응할 때(평소의 약 3배)와 실제로 말할 때(약 10배)를 구분한다 (실측)
+  const speakLevel = new Map<number, number>();
+  {
+    const by = new Map<number, number[]>();
+    for (const u of utterances) { const c = ratioOf.get(u.id)!; if (c[0] && c[0].ratio >= 2.5 && (c.length === 1 || c[0].ratio / Math.max(1e-6, c[1].ratio) >= 1.5)) { const arr = by.get(c[0].id) ?? []; arr.push(c[0].ratio); by.set(c[0].id, arr); } }
+    for (const [id, arr] of by) if (arr.length >= 3) speakLevel.set(id, median(arr));
+  }
+  const typical = (id: number, ratio: number) => { const l = speakLevel.get(id); return l === undefined || ratio >= l * 0.5; };
   const loudEnough = (id: number, u: Utterance) => { const l = level.get(id); return l === undefined || !opts.audio ? true : meanDb(opts.audio, u.start, u.end) >= l - maxDbDrop; };
   for (const u of utterances) {
     const cands = ratioOf.get(u.id)!;
@@ -68,13 +76,13 @@ export function assignSpeakers(utterances: Utterance[], tracks: Track[], opts: S
     if (!cands.length) a = { trackId: null, confidence: 0, method: 'none', reason: '말하는 동안 화면에 얼굴이 없음 (화면 밖 화자)' };
     else if (cands.length === 1) {
       const c = cands[0];
-      a = c.ratio >= minRatio && loudEnough(c.id, u)
+      a = c.ratio >= minRatio && loudEnough(c.id, u) && typical(c.id, c.ratio)
         ? { trackId: c.id, confidence: Math.min(1, 0.5 + (c.ratio - 1) * 0.6), method: 'single', reason: `화면의 유일한 인물, 입 움직임 평소의 ${c.ratio.toFixed(2)}배` }
         : { trackId: null, confidence: 0.2, method: 'none', reason: c.ratio >= minRatio ? '목소리가 이 인물보다 작음 — 화면 밖 화자일 가능성' : `입 움직임이 평소와 비슷함 (${c.ratio.toFixed(2)}배) — 화면 밖 화자일 수 있음` };
     } else {
       const [b1, b2] = cands;
       const margin = b1.ratio / Math.max(1e-6, b2.ratio);
-      a = b1.ratio >= minRatio && margin >= minMargin && loudEnough(b1.id, u)
+      a = b1.ratio >= minRatio && margin >= minMargin && loudEnough(b1.id, u) && typical(b1.id, b1.ratio)
         ? { trackId: b1.id, confidence: Math.min(1, 0.4 + (margin - 1) * 0.5), method: 'lip', reason: `입 움직임 ${b1.ratio.toFixed(2)}배, 다음 인물보다 ${margin.toFixed(2)}배` }
         : { trackId: null, confidence: 0.2, method: 'none', reason: `여러 인물 중 화자를 확실히 구분하지 못함 (${b1.ratio.toFixed(2)} / ${b2.ratio.toFixed(2)})` };
     }

@@ -345,3 +345,31 @@ describe('검수: 완성 영상 소리로 자막 시각 확인', () => {
     expect(groupUtterances(ws, 'en', 0, null).utterances.map((x) => x.text)).toEqual(['Dude, I see it all the time']);
   });
 });
+
+import { faceGroups } from '../src/shorts/vision';
+describe('넓은 화면의 여러 인물', () => {
+  it('멀리 떨어진 얼굴들을 사람별로 묶는다', () => {
+    const left = Array.from({ length: 20 }, (_, i) => ({ x: 300 + (i % 3), y: 200, w: 36, h: 44 }));
+    const right = Array.from({ length: 20 }, (_, i) => ({ x: 1400 + (i % 3), y: 210, w: 36, h: 44 }));
+    const g = faceGroups([...left, ...right], 1920);
+    expect(g.length).toBe(2);
+    expect(g[0].every((b) => b.x < 1000)).toBe(true);
+    expect(faceGroups(left, 1920).length).toBe(1);
+  });
+});
+
+import { buildYoutubePackage } from '../src/shorts/metadata';
+describe('설명글 출처', () => {
+  it('AI가 지어낸 출처 문장과 내부 인물 표시를 지우고 사용자가 적은 출처를 넣는다', async () => {
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () => new Response(JSON.stringify({ message: { content: JSON.stringify({ description: 'P1이 자신의 경험을 이야기합니다. 출처: 직접 제작된 콘텐츠입니다.', titles: [], hook_titles: [], hashtags: [], tags: [], pinned_comments: [], thumbnail_texts: [] }) } }))) as typeof fetch;
+    try {
+      const content = { summary: '요약', mood: 'calm', moodScores: {}, people: [], moments: [], atmosphere: '', keywords: ['대화'], method: 'ollama' } as never;
+      const plan = { clips: [], duration: 30, hookTitle: '', style: {} } as never;
+      const y = await buildYoutubePackage({ model: 'x', url: 'http://x' }, content, plan, [], { sourceNote: '채널 A (CC BY 4.0)' });
+      expect(y.description).not.toMatch(/직접 제작|P1/);
+      expect(y.description).toContain('출처: 채널 A (CC BY 4.0)');
+      expect(y.titles.length).toBe(5); expect(y.hashtags.length).toBe(15); expect(y.tags.length).toBe(20); expect(y.pinnedComments.length).toBe(3);
+    } finally { globalThis.fetch = realFetch; }
+  });
+});

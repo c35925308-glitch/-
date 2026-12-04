@@ -154,16 +154,26 @@ export async function analyzeVideo(t: ShortsTools, info: ProbeInfo, opts: { fps?
   if (!detector) return { tracks: [], frames, sceneCuts, analysisFps: fps, faceModel: false };
 
   // 2차: 얼굴 영역을 크게 확대해 초당 10장 — 인물 추적과 입 움직임
-  const roi = faceRoi(coarse, info.width, info.height) ?? undefined;
-  const g = frameGeom(info.width, info.height, size, roi);
-  const cutSet = sceneCuts.slice();
+  // 인물들이 멀리 떨어져 있으면(넓은 화면의 2~3명) 사람마다 따로 확대해서 본다 — 얼굴이 작으면 입 움직임을 구분할 수 없었다 (실측)
+  const groups = faceGroups(coarse, info.width);
+  const rois: Array<{ roi?: Box; core?: Box }> = groups.length >= 2 && groups.length <= 3
+    ? groups.map((gr) => ({ roi: faceRoi(gr, info.width, info.height) ?? undefined, core: hull(gr) }))
+    : [{ roi: faceRoi(coarse, info.width, info.height) ?? undefined }];
   const live: LiveTrack[] = [];
   const done: LiveTrack[] = [];
   let nextId = 1;
-  const total = Math.max(1, Math.floor(info.duration * fps));
-  await readFrames(t, info.path, fps, g, async (rgb, time, idx) => {
+  const total = Math.max(1, Math.floor(info.duration * fps)) * rois.length;
+  let passBase = 0;
+  for (const part of rois) {
+  const g = frameGeom(info.width, info.height, size, part.roi);
+  const cutSet = sceneCuts.slice();
+  const base0 = passBase;
+  await readFrames(t, info.path, fps, g, async (rgb, time, idx0) => {
+    const idx = base0 + idx0;
     const gray = toGray(rgb, g.size);
-    const faces = (await detector.detect(rgb)).filter((f) => f.w * f.h > 0 && f.x < g.scaledW && f.y < g.scaledH);
+    const faces = (await detector.detect(rgb)).filter((f) => f.w * f.h > 0 && f.x < g.scaledW && f.y < g.scaledH)
+      // 사람별 확대 영역에는 옆 사람 얼굴 일부가 들어올 수 있어, 그 사람 무리 안의 얼굴만 쓴다
+      .filter((f) => { if (!part.core) return true; const m = mapFace(f, g); const cx = m.x + m.w / 2; const cy = m.y + m.h / 2; const c = part.core; return cx >= c.x - c.w * 0.5 && cx <= c.x + c.w * 1.5 && cy >= c.y - c.h * 0.5 && cy <= c.y + c.h * 1.5; });
     // 장면이 바뀌면 추적을 새로 시작
     if (cutSet.length && time >= cutSet[0]) { while (cutSet.length && time >= cutSet[0]) cutSet.shift(); for (const l of live.splice(0)) done.push(l); }
     const used = new Set<number>();
@@ -196,9 +206,30 @@ export async function analyzeVideo(t: ShortsTools, info: ProbeInfo, opts: { fps?
     for (let i = live.length - 1; i >= 0; i--) if (time - live[i].lastT > 1.0) done.push(...live.splice(i, 1));
     if (idx % 20 === 0) opts.onProgress?.(0.3 + 0.7 * Math.min(1, idx / total));
   }, opts.signal);
-  done.push(...live);
+  done.push(...live.splice(0));
+  passBase += Math.max(1, Math.floor(info.duration * fps));
+  }
   const tracks: Track[] = mergeTracks(done.filter((l) => l.points.length >= Math.max(3, fps * 0.6)).map((l) => ({ id: l.id, points: l.points })), fps);
   return { tracks, frames, sceneCuts, analysisFps: fps, faceModel: true };
+}
+
+/** 얼굴 위치를 가로 방향으로 묶는다 (사이가 얼굴 폭의 3배 넘게 떨어지면 다른 사람) */
+export function faceGroups(boxes: Box[], width: number): Box[][] {
+  if (boxes.length < 6) return [boxes];
+  const fw = boxes.reduce((a, b) => a + b.w, 0) / boxes.length;
+  const sorted = [...boxes].sort((a, b) => a.x + a.w / 2 - (b.x + b.w / 2));
+  const groups: Box[][] = [[sorted[0]]];
+  for (const b of sorted.slice(1)) {
+    const g = groups[groups.length - 1]; const last = g[g.length - 1];
+    if (b.x + b.w / 2 - (last.x + last.w / 2) > Math.max(fw * 3, width * 0.08)) groups.push([b]); else g.push(b);
+  }
+  // 가끔 잘못 잡힌 얼굴(전체의 5% 미만) 무리는 버린다
+  return groups.filter((g) => g.length >= boxes.length * 0.05);
+}
+
+function hull(bs: Box[]): Box {
+  const x0 = Math.min(...bs.map((b) => b.x)); const y0 = Math.min(...bs.map((b) => b.y));
+  return { x: x0, y: y0, w: Math.max(...bs.map((b) => b.x + b.w)) - x0, h: Math.max(...bs.map((b) => b.y + b.h)) - y0 };
 }
 
 /** 장면 전환으로 끊긴 같은 인물의 추적을 위치가 비슷하면 이어 붙인다 (짧은 가림 포함) */

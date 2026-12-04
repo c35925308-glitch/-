@@ -57,9 +57,11 @@ export async function buildYoutubePackage(llm: Llm | null, content: ContentAnaly
   const titles = fitList(korean(r?.titles).filter((x) => ok(clean(x))), 5, fallback.titles, (s) => s.slice(0, 60));
   const hookTitles = fitList(korean(r?.hook_titles).filter((x) => ok(clean(x))), 5, fallback.hook, (s) => s.slice(0, 30));
   const recommended = HANGUL.test(clean(r?.recommended)) && ok(clean(r?.recommended)) ? clean(r?.recommended).slice(0, 60) : titles[0];
-  const note = opts.sourceNote?.trim() || '원본 영상: 사용 권한을 확인한 영상입니다 (출처를 여기에 적어 주세요)';
-  let description = clean(r?.description) || `${content.summary}\n\n실제 대사를 한국어로 번역한 자막입니다.`;
-  if (!description.includes('출처') && !description.includes('원본')) description += `\n\n${note}`;
+  const note = opts.sourceNote?.trim() || '사용 권한을 확인한 영상 (원본 출처를 여기에 적어 주세요)';
+  // AI가 쓴 출처 문장은 지어낸 것일 수 있어 지우고, 사용자가 적은 출처를 넣는다. 내부 인물 표시(P1-2 등)도 지운다
+  let description = (typeof r?.description === 'string' ? r.description : '').replace(/[^.!?\n]*(출처|원본 영상)[^.!?\n]*[.!?]?/g, '').replace(/\bP\d+(-\d+)?\b(이|가|은|는|의)?/g, '한 사람이').replace(/\s+\n/g, '\n').trim()
+    || `${content.summary}\n\n실제 대사를 한국어로 번역한 자막입니다.`;
+  description += `\n\n출처: ${note}`;
   description += '\n※ 대사는 영상 속 실제 음성을 인식해 번역했습니다. 번역은 자연스러운 한국어로 다듬었습니다.';
   const hashtags = fitList([...korean(r?.hashtags)], 15, ['#쇼츠', '#Shorts', ...kw.map((k) => '#' + k), ...fallback.tags.map((t) => '#' + t)], hashtag).filter(Boolean).slice(0, 15);
   const tags = fitList(korean(r?.tags), 20, [...kw, ...fallback.tags], (s) => s.replace(/^#/, '').slice(0, 30));

@@ -151,8 +151,11 @@ export function buildPlan(sources: SourceAnalysis[], content: ContentAnalysis, s
     const count = new Map<number, number>();
     for (const u of utts) if (u.speaker?.trackId != null) count.set(u.speaker.trackId, (count.get(u.speaker.trackId) ?? 0) + (u.end - u.start));
     if (count.size) return [...count.entries()].sort((a, b) => b[1] - a[1])[0][0];
-    // 화자를 모르면 그 시간에 가장 오래 보이는 인물
+    // 화자를 모르면: 그 시간에 보이는 사람이 한 명이면 그 사람, 여러 명이면 한 사람만 잘라 보여 주지 않는다(전체 화면)
     const t0 = utts[0]?.start ?? 0; const t1 = utts[utts.length - 1]?.end ?? t0 + 1;
+    const vis = src.tracks.map((tr) => ({ id: tr.id, n: tr.points.filter((p) => p.t >= t0 && p.t <= t1).length })).filter((x) => x.n >= (t1 - t0) * 10 * 0.3);
+    if (vis.length === 1) return vis[0].id;
+    if (vis.length > 1) return null;
     let best: number | null = null; let bestN = 0;
     for (const tr of src.tracks) { const n = tr.points.filter((p) => p.t >= t0 && p.t <= t1).length; if (n > bestN) { bestN = n; best = tr.id; } }
     return best;
@@ -226,8 +229,10 @@ export function buildPlan(sources: SourceAnalysis[], content: ContentAnalysis, s
       const role: PlanClip['role'] = ci === ordered.length - 1 && prev === utts[utts.length - 1] ? 'ending' : pay ? 'payoff' : ci === 0 ? 'setup' : 'core';
       clips.push(mk(c.source, a, b, role, focusOf(s, group), pay ? style.punchZoom : style.baseZoom));
     };
+    const who = (u: Utterance) => (u.speaker?.trackId != null ? 'p' + u.speaker.trackId : s.tracks.length > 1 ? 'unknown' : 'p');
     for (const u of utts.slice(1)) {
-      if (u.start - prev.end > style.maxGap) { emit(); groupStart = u; group = []; }
+      // 쉬는 구간이 길거나, 말하는 사람이 바뀌면 조각을 나눈다 (말하는 사람에게 화면을 맞추기 위해)
+      if (u.start - prev.end > style.maxGap || who(u) !== who(prev)) { emit(); groupStart = u; group = []; }
       group.push(u); prev = u;
     }
     emit();

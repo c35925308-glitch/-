@@ -182,8 +182,11 @@ export function layoutCues(plan: EditPlan, sources: SourceAnalysis[], settings: 
       for (const part of parts) {
         const frames: BubbleFrame[] = [];
         const padX = fs * 0.75; const padY = fs * 0.5; const lh = fs * 1.22;
-        const bw = Math.max(...part.lines.map((l) => textWidth(l, fs))) + padX * 2;
-        const bh = part.lines.length * lh + padY * 2;
+        const sizeOf = (ls: string[]) => ({ w: Math.max(...ls.map((l) => textWidth(l, fs))) + padX * 2, h: ls.length * lh + padY * 2 });
+        let { w: bw, h: bh } = sizeOf(part.lines);
+        // 좁은 3줄 말풍선: 머리 위에 자리가 없을 때 얼굴 옆에 놓아 몸·손동작을 가리지 않게
+        const narrow = useBubble ? wrapText(part.text, fs, W * 0.4, 3) : null;
+        let decided = !narrow || narrow.length === part.lines.length;
         // 0.5초마다 위치 확인, 인물이 움직이면 새 위치 (조금 움직이면 그대로)
         const steps: number[] = [];
         for (let t = part.start; t < part.end - 0.05; t += 0.5) steps.push(t);
@@ -198,7 +201,14 @@ export function layoutCues(plan: EditPlan, sources: SourceAnalysis[], settings: 
           if (sp) {
             const moved = cur?.mouth ? Math.hypot(cur.mouth.x - sp.mouth.x, cur.mouth.y - sp.mouth.y) > W * 0.07 : true;
             if (cur && !moved && cur.tail) { cur.end = segEnd; continue; }
-            const placed = placeBubble({ w: bw, h: bh }, sp.box, sp.mouth, obstacles, { W, H, prev: cur?.box ?? (prevSpeaker === u.speaker!.trackId && part.start - prevEnd < 1.5 ? prevBox : null) });
+            const ctxP = { W, H, prev: cur?.box ?? (prevSpeaker === u.speaker!.trackId && part.start - prevEnd < 1.5 ? prevBox : null) };
+            let placed = placeBubble({ w: bw, h: bh }, sp.box, sp.mouth, obstacles, ctxP);
+            if (!decided && narrow) {
+              decided = true;
+              const ns = sizeOf(narrow);
+              const alt = placeBubble(ns, sp.box, sp.mouth, obstacles, ctxP);
+              if (alt.score + 0.05 < placed.score) { placed = alt; part.lines = narrow; bw = ns.w; bh = ns.h; }
+            }
             cur = { start: ot, end: segEnd, box: placed.box, tail: tailFor(placed.box, sp.mouth, sp.box), mouth: sp.mouth, faces: visibleFaces.map((f) => f.box) };
             frames.push(cur);
           } else {

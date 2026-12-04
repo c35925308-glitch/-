@@ -10,7 +10,7 @@ import { assignSpeakers, splitBySpeaker } from './speaker';
 import { connectLlm, type Llm } from './llm';
 import { translateUtterances } from './translate';
 import { analyzeContent } from './analyze';
-import { buildPlan, cropFor } from './planner';
+import { adaptiveZoom, buildPlan, cropFor } from './planner';
 import { layoutCues, makeTransform } from './bubbles';
 import { assTime, buildAss, buildSrt, escapeAss, fitTitle } from './ass';
 import { concatClips, renderClips, renderFinal, renderThumbnail } from './render';
@@ -190,7 +190,8 @@ async function makeThumbnails(t: ShortsTools, plan: EditPlan, content: ContentAn
       const faces = facesAt(sources[clip.source].tracks, time).length;
       cands.push({ source: clip.source, time, score: m.score + (faces ? 0.3 : 0) + (clip.role === 'payoff' || clip.role === 'hook' ? 0.2 : 0), reason: m.reason, clip });
     }
-    cands.push({ source: clip.source, time: (clip.start + clip.end) / 2, score: 0.1, reason: '편집 장면', clip });
+    const mid = (clip.start + clip.end) / 2;
+    cands.push({ source: clip.source, time: mid, score: 0.1 + (facesAt(sources[clip.source].tracks, mid).length ? 0.3 : 0), reason: '편집 장면', clip });
   }
   cands.sort((a, b) => b.score - a.score);
   const picked: typeof cands = [];
@@ -200,13 +201,19 @@ async function makeThumbnails(t: ShortsTools, plan: EditPlan, content: ContentAn
     const src = sources[c.source];
     const tf = makeTransform(c.clip, src, s.width, s.height);
     const k = tf.keyAt(c.time);
-    const crop = c.clip.layout === 'crop' ? { x: k.x, y: k.y, w: k.w, h: k.h } : null;
+    // 전체 화면 장면은 가운데(사람 사이 빈 곳)가 아니라 보이는 얼굴을 중심으로 자른다
+    const fv = facesAt(src.tracks, c.time).sort((a, b) => b.box.w * b.box.h - a.box.w * a.box.h)[0];
+    const crop = c.clip.layout === 'crop' ? { x: k.x, y: k.y, w: k.w, h: k.h } : fv ? cropFor(src.probe.width, src.probe.height, s.width / s.height, adaptiveZoom(src.probe.width, src.probe.height, s.width / s.height, fv.box.h), fv.box) : null;
     const text = texts[i] ?? texts[0] ?? '';
     const tt = fitTitle(text, s.width, 128, 3);
+    // 글자가 얼굴을 가리지 않게: 얼굴이 화면 위쪽(40% 안)에 있으면 글자를 아래쪽에
+    const cr = crop ?? cropFor(src.probe.width, src.probe.height, s.width / s.height, 1, null);
+    const faceY = fv ? (fv.box.y + fv.box.h - cr.y) / cr.h : 1;
+    const textY = Math.round(s.height * (faceY < 0.4 ? 0.68 : 0.1));
     const ass = join(outDir, `thumb_${i + 1}.ass`);
-    writeFileSync(ass, buildAss([], { width: s.width, height: s.height, fontName: t.fontName, bubbleOpacity: 0 }).replace(/\n$/, '') + `\nDialogue: 3,${assTime(0)},${assTime(10)},Hook,,0,0,0,,{\\fs${tt.fs}\\bord10\\an8\\pos(${s.width / 2},${Math.round(s.height * 0.1)})\\1c&H00E5FF&}${tt.lines.map(escapeAss).join('\\N')}\n`);
+    writeFileSync(ass, buildAss([], { width: s.width, height: s.height, fontName: t.fontName, bubbleOpacity: 0 }).replace(/\n$/, '') + `\nDialogue: 3,${assTime(0)},${assTime(10)},Hook,,0,0,0,,{\\fs${tt.fs}\\bord10\\an8\\pos(${s.width / 2},${textY})\\1c&H00E5FF&}${tt.lines.map(escapeAss).join('\\N')}\n`);
     const file = join(outDir, `thumbnail_${i + 1}.jpg`);
-    try { await renderThumbnail(t, src.probe.path, c.time, crop ?? cropFor(src.probe.width, src.probe.height, s.width / s.height, 1, null), ass, file, s); out.push({ file: basename(file), time: Math.round(c.time * 100) / 100, source: c.source, text, reason: c.reason }); }
+    try { await renderThumbnail(t, src.probe.path, c.time, cr, ass, file, s); out.push({ file: basename(file), time: Math.round(c.time * 100) / 100, source: c.source, text, reason: c.reason }); }
     finally { rmSync(ass, { force: true }); }
   }
   return out;
