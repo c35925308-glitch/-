@@ -73,7 +73,7 @@ export async function prepareProject(projectId: string, ctx: Ctx): Promise<void>
     const a = analyses[s.id];
     const ls = buildLines(s.id, a);
     const reasons = speakerReasons();
-    const tr = await translateBySegment(ls, a.language, opts.translate, { ollamaModel: getSetting<string | null>('ollamaModel', null), allowDownload: getSetting('allowModelDownload', true) });
+    const tr = await translateBySegment(ls, a.language, opts.translate, { ollamaModel: getSetting<string | null>('ollamaModel', null), allowDownload: getSetting('allowModelDownload', true), onProgress: (d, n) => ctx.progress('한국어 번역', 46 + (d / Math.max(1, n)) * 8, `[${s.name}] ${d}/${n} 문장 번역 중`) });
     ls.forEach((l, k) => { l.ko = tr.texts[k] ?? ''; l.translation = tr.source; });
     log(`[${s.name}] 말풍선 ${ls.filter((l) => l.display === 'bubble').length}줄 / 일반 자막 ${ls.filter((l) => l.display === 'subtitle').length}줄, 번역: ${tr.engine}${tr.note ? ` (${tr.note})` : ''}`, tr.source === 'none' && ls.length ? 'warn' : 'info');
     writeFileSync(join(projectDir(projectId), `speaker_reasons_${s.id.slice(0, 8)}.json`), JSON.stringify(reasons));

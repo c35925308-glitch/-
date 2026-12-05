@@ -32,6 +32,21 @@ const fail = (msg: string, status = 400) => json({ error: msg }, status);
 
 const MIME: Record<string, string> = { '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm', '.mkv': 'video/x-matroska', '.jpg': 'image/jpeg', '.png': 'image/png', '.json': 'application/json; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.srt': 'text/plain; charset=utf-8', '.ass': 'text/plain; charset=utf-8', '.zip': 'application/zip', '.wav': 'audio/wav' };
 
+/** 파일 → 웹 스트림. 브라우저가 영상 요청을 중간에 끊어도(탐색·닫기) 서버가 죽지 않도록 직접 관리 */
+function fileStream(file: string, range?: { start: number; end: number }): ReadableStream<Uint8Array> {
+  const rs = createReadStream(file, range);
+  let done = false;
+  return new ReadableStream<Uint8Array>({
+    start(ctrl) {
+      rs.on('data', (c) => { if (done) return; try { ctrl.enqueue(new Uint8Array(c as Buffer)); if ((ctrl.desiredSize ?? 1) <= 0) rs.pause(); } catch { done = true; rs.destroy(); } });
+      rs.on('end', () => { if (done) return; done = true; try { ctrl.close(); } catch { /* 이미 닫힘 */ } });
+      rs.on('error', (e) => { if (done) return; done = true; try { ctrl.error(e); } catch { /* 이미 닫힘 */ } });
+    },
+    pull() { rs.resume(); },
+    cancel() { done = true; rs.destroy(); },
+  });
+}
+
 /** 영상 미리보기용 Range 요청 지원 (iPhone Safari 필수) */
 function serveFile(file: string, req: Request, download = false): Response {
   if (!existsSync(file)) return fail('파일이 없습니다.', 404);
@@ -46,10 +61,10 @@ function serveFile(file: string, req: Request, download = false): Response {
     if (m && !m[1] && m[2]) { start = Math.max(0, size - Number(m[2])); end = size - 1; }
     if (start >= size || end >= size || start > end) return new Response(null, { status: 416, headers: { 'content-range': `bytes */${size}` } });
     headers['content-range'] = `bytes ${start}-${end}/${size}`; headers['content-length'] = String(end - start + 1);
-    return new Response(Readable.toWeb(createReadStream(file, { start, end })) as ReadableStream, { status: 206, headers });
+    return new Response(fileStream(file, { start, end }), { status: 206, headers });
   }
   headers['content-length'] = String(size);
-  return new Response(Readable.toWeb(createReadStream(file)) as ReadableStream, { status: 200, headers });
+  return new Response(fileStream(file), { status: 200, headers });
 }
 
 async function saveBody(req: Request, dest: string) {

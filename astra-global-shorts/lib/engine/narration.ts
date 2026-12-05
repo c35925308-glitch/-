@@ -120,7 +120,14 @@ export function placeNarration(items: Array<{ text: string; file: string | null;
   for (const it of items) {
     // 첫 멘트는 앞쪽, 나머지는 중간 이후 빈 구간
     const want = placed.length === 0 ? 0.3 : total * (0.35 + 0.3 * placed.length);
-    const fit = gaps.filter(([s, e]) => e - s >= it.duration + 0.3 && !placed.some((p) => s < p.t + p.duration + 0.5 && e > p.t))
+    // 이미 넣은 내레이션 자리(앞뒤 0.5초)를 빈 구간에서 빼고 남은 곳만 사용
+    const free: Array<[number, number]> = [];
+    for (const [gs, ge] of gaps) {
+      let parts: Array<[number, number]> = [[gs, ge]];
+      for (const p of placed) parts = parts.flatMap(([a0, b0]) => { const ps = p.t - 0.5; const pe = p.t + p.duration + 0.5; if (pe <= a0 || ps >= b0) return [[a0, b0] as [number, number]]; return ([[a0, ps], [pe, b0]] as Array<[number, number]>).filter(([x, y]) => y - x > 0.3); });
+      free.push(...parts);
+    }
+    const fit = free.filter(([s, e]) => e - s >= it.duration + 0.3)
       .map(([s, e]) => ({ s, e, d: Math.abs(Math.max(s + 0.15, Math.min(want, e - it.duration - 0.15)) - want) }))
       .sort((a, b) => a.d - b.d)[0];
     if (!fit) { skipped.push(it.text); continue; }

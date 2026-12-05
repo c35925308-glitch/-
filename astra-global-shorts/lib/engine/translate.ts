@@ -74,10 +74,11 @@ export async function loadOnnxTranslator(allowDownload: boolean): Promise<Transl
 
 const M2M_LANGS = new Set(['af', 'am', 'ar', 'ast', 'az', 'ba', 'be', 'bg', 'bn', 'br', 'bs', 'ca', 'ceb', 'cs', 'cy', 'da', 'de', 'el', 'en', 'es', 'et', 'fa', 'ff', 'fi', 'fr', 'fy', 'ga', 'gd', 'gl', 'gu', 'ha', 'he', 'hi', 'hr', 'ht', 'hu', 'hy', 'id', 'ig', 'ilo', 'is', 'it', 'ja', 'jv', 'ka', 'kk', 'km', 'kn', 'ko', 'lb', 'lg', 'ln', 'lo', 'lt', 'lv', 'mg', 'mk', 'ml', 'mn', 'mr', 'ms', 'my', 'ne', 'nl', 'no', 'ns', 'oc', 'or', 'pa', 'pl', 'ps', 'pt', 'ro', 'ru', 'sd', 'si', 'sk', 'sl', 'so', 'sq', 'sr', 'ss', 'su', 'sv', 'sw', 'ta', 'th', 'tl', 'tn', 'tr', 'uk', 'ur', 'uz', 'vi', 'wo', 'xh', 'yi', 'yo', 'zh', 'zu']);
 
-async function translateOnnx(lines: string[], lang: string, allowDownload: boolean): Promise<string[]> {
+async function translateOnnx(lines: string[], lang: string, allowDownload: boolean, onProgress?: (done: number, total: number) => void): Promise<string[]> {
   const t = await loadOnnxTranslator(allowDownload);
   const out: string[] = [];
   for (const l of lines) {
+    onProgress?.(out.length, lines.length);
     const r = await t(l, { src_lang: lang, tgt_lang: 'ko', max_new_tokens: 256, num_beams: 2 });
     out.push(cleanMt(r[0]?.translation_text ?? ''));
   }
@@ -113,7 +114,7 @@ export function distribute(ko: string, weights: number[]): string[] {
 }
 
 /** 같은 인식 문장(segId)에서 나온 줄들은 합쳐서 한 번에 번역한 뒤 나눔 → 조각 번역보다 문맥이 자연스러움 */
-export async function translateBySegment(lines: Array<{ segId: string; text: string }>, lang: string | null, pref: 'auto' | 'ollama' | 'onnx' | 'none', opts: { ollamaModel?: string | null; allowDownload?: boolean } = {}): Promise<TranslateResult> {
+export async function translateBySegment(lines: Array<{ segId: string; text: string }>, lang: string | null, pref: 'auto' | 'ollama' | 'onnx' | 'none', opts: { ollamaModel?: string | null; allowDownload?: boolean; onProgress?: (done: number, total: number) => void } = {}): Promise<TranslateResult> {
   const groups: number[][] = [];
   lines.forEach((l, i) => { const g = groups[groups.length - 1]; if (g && lines[g[0]].segId === l.segId) g.push(i); else groups.push([i]); });
   const cjk = lang === 'ja' || lang === 'zh';
@@ -128,7 +129,7 @@ export async function translateBySegment(lines: Array<{ segId: string; text: str
   return { ...r, texts };
 }
 
-export async function translateLines(lines: string[], lang: string | null, pref: 'auto' | 'ollama' | 'onnx' | 'none', opts: { ollamaModel?: string | null; allowDownload?: boolean } = {}): Promise<TranslateResult> {
+export async function translateLines(lines: string[], lang: string | null, pref: 'auto' | 'ollama' | 'onnx' | 'none', opts: { ollamaModel?: string | null; allowDownload?: boolean; onProgress?: (done: number, total: number) => void } = {}): Promise<TranslateResult> {
   if (!lines.length) return { texts: [], source: 'none', engine: '-' };
   if (lang === 'ko') return { texts: lines.slice(), source: 'same-language', engine: '원문이 한국어' };
   if (pref === 'none') return { texts: lines.map(() => ''), source: 'none', engine: '번역 안 함' };
@@ -141,7 +142,7 @@ export async function translateLines(lines: string[], lang: string | null, pref:
     } else errors.push(models ? 'Ollama 에 설치된 모델 없음' : 'Ollama 가 실행 중이 아님');
   }
   if ((pref === 'auto' || pref === 'onnx') && lang && M2M_LANGS.has(lang)) {
-    try { return { texts: await translateOnnx(lines, lang, opts.allowDownload ?? false), source: 'onnx', engine: `ONNX ${ONNX_MT_MODEL}`, note: errors.join(' / ') || undefined }; } catch (e) { errors.push(`ONNX: ${(e as Error).message.split('\n')[0]}`); }
+    try { return { texts: await translateOnnx(lines, lang, opts.allowDownload ?? false, opts.onProgress), source: 'onnx', engine: `ONNX ${ONNX_MT_MODEL}`, note: errors.join(' / ') || undefined }; } catch (e) { errors.push(`ONNX: ${(e as Error).message.split('\n')[0]}`); }
   }
   return { texts: lines.map(() => ''), source: 'none', engine: '번역기 없음', note: `자동 번역을 하지 못했습니다 (${errors.join(' / ')}). 편집 화면에서 직접 입력할 수 있습니다.` };
 }

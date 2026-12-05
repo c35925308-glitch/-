@@ -154,3 +154,12 @@ describe('문장 단위 번역 나누기', () => {
     expect(p.join(' ')).toBe('그들은 충돌이 어느 정도 규모인지 지구가 어떤 영향을 받는지 지금도 조사하고 있습니다.');
   });
 });
+
+describe('내레이션 여러 개', () => {
+  it('대사 없는 영상에서는 겹치지 않게 여러 개 배치', () => {
+    const r = placeNarration([{ text: 'a', file: null, duration: 2 }, { text: 'b', file: null, duration: 2 }], [clip({ out: 30 })], []);
+    expect(r.placed).toHaveLength(2);
+    const [x, y] = r.placed.sort((p, q) => p.t - q.t);
+    expect(x.t + x.duration).toBeLessThanOrEqual(y.t);
+  });
+});
