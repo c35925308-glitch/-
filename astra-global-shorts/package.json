@@ -1,0 +1,38 @@
+{
+  "name": "astra-global-shorts",
+  "productName": "ASTRA GLOBAL SHORTS AI",
+  "version": "5.0.0",
+  "private": true,
+  "description": "ASTRA GLOBAL SHORTS AI 5.0 ULTIMATE - 해외 짜집기 쇼츠 자동 제작 (실제 대사 투명 말풍선)",
+  "license": "MIT",
+  "scripts": {
+    "dev": "next dev -H 0.0.0.0 -p 3939",
+    "build": "next build",
+    "start": "next start -H 0.0.0.0 -p 3939",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "models": "node --experimental-strip-types scripts/download-models.mts",
+    "e2e": "node --experimental-strip-types scripts/e2e.mts",
+    "icons": "node scripts/make-icons.mjs public/icons"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "^4.3.2",
+    "next": "^15.5.29",
+    "onnxruntime-node": "^1.30.0",
+    "qrcode": "^1.5.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/qrcode": "^1.5.6",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "playwright-core": "^1.65.2",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2"
+  }
+}

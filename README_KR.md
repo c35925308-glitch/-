@@ -463,3 +463,9 @@ MAKE_DRAMA_SHORTS.bat "D:\드라마\3화.mp4" --rights licensed --credit "작품
 - 저작권은 자동으로 확인할 수 없습니다. `--rights`로 밝힌 내용과 점검 목록이 copyright_check.txt에 남습니다. 조회수는 보장하지 않습니다.
 
 시험용 원본 만들기(저작권 없는 자체 제작 영상): `npm run shorts:sample` → `deliverables\sample\sample_drama.mp4`
+
+---
+
+## ASTRA GLOBAL SHORTS AI 5.0 (해외 짜집기 쇼츠 자동 제작)
+별도 폴더 [`astra-global-shorts/`](astra-global-shorts/README_KR.md) 에 있는 독립 프로그램입니다. (JARVIS 와 별개, 기존 실행 파일은 그대로 둠)
+설치: `astra-global-shorts\INSTALL_WINDOWS.bat` → 실행: `astra-global-shorts\START_ASTRA.bat`

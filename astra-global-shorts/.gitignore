@@ -1,0 +1,8 @@
+node_modules
+.next
+data/
+tools/
+models/
+*.tsbuildinfo
+next-env.d.ts
+test-output/
