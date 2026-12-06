@@ -8,6 +8,11 @@ on:
   pull_request:
     paths: ['drama-studio/**', '.github/workflows/drama-studio.yml']
   workflow_dispatch:
+    inputs:
+      release:
+        description: '설치 파일을 GitHub Release(drama-studio-v8.0.0)에 공개 첨부'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -66,6 +71,8 @@ jobs:
   windows:
     name: Windows - 설치 파일 빌드, EXE 실행 시험
     runs-on: windows-latest
+    permissions:
+      contents: write
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -99,3 +106,20 @@ jobs:
             drama-studio/smoke.json
             drama-studio/smoke.png
           retention-days: 14
+      - name: GitHub Release (로그인 없이 받는 설치 파일 링크)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.release }}
+        uses: softprops/action-gh-release@v2.0.8
+        with:
+          tag_name: drama-studio-v8.0.0
+          target_commitish: ${{ github.sha }}
+          name: ASTRA DRAMA STUDIO 8.0.0
+          make_latest: false
+          body: |
+            ASTRA DRAMA STUDIO 8.0 Windows 설치 파일
+            - ASTRA_DRAMA_STUDIO_Setup_8.0.0.exe: 설치 프로그램 (바탕화면 바로가기 자동 생성)
+            - ASTRA_DRAMA_STUDIO_win_x64.zip: 설치 없이 압축을 풀어 실행
+            서명되지 않은 프로그램이라 SmartScreen 경고가 나오면 "추가 정보 → 실행"을 누르세요.
+            처음 실행 후 [설정·도구]에서 FFmpeg·whisper·모델을 [무료 자동 설치]로 받으세요.
+          files: |
+            drama-studio/release/ASTRA_DRAMA_STUDIO_Setup_8.0.0.exe
+            drama-studio/release/ASTRA_DRAMA_STUDIO_win_x64.zip
